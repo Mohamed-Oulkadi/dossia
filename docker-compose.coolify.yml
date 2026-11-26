@@ -1,0 +1,113 @@
+# ==============================================================================
+# Dossia — Coolify Production Docker Compose Orchestration
+# Uses pre-built GHCR images from GitHub Actions & Coolify Traefik routing
+# ==============================================================================
+
+services:
+  # ----------------------------------------------------------------------------
+  # 1. Database Tier: PostgreSQL 16 (Strictly isolated on backend-net)
+  # ----------------------------------------------------------------------------
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-dossia_db}
+      POSTGRES_USER: ${DB_USER:-dossia_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+    volumes:
+      - dossia_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-dossia_user} -d ${DB_NAME:-dossia_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - backend-net
+
+  # ----------------------------------------------------------------------------
+  # 1b. Object Storage Tier: MinIO S3 Vault (Strictly isolated on backend-net)
+  # ----------------------------------------------------------------------------
+  minio:
+    image: ghcr.io/coollabsio/minio:latest
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-dossia_minio_admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:?MINIO_SECRET_KEY is required}
+    volumes:
+      - minio_data:/data
+    networks:
+      - backend-net
+
+  # ----------------------------------------------------------------------------
+  # 2. Application Tier: Spring Boot / Java 21 Modular Monolith (Pre-built GHCR)
+  # ----------------------------------------------------------------------------
+  backend:
+    image: ghcr.io/mohamed-oulkadi/dossia-backend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      minio:
+        condition: service_started
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-dossia_db}
+      DB_USER: ${DB_USER:-dossia_user}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-dossia_minio_admin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?MINIO_SECRET_KEY is required}
+      MINIO_BUCKET: ${MINIO_BUCKET:-dossia-medical-vault}
+      DOSSIA_AI_API_KEY: ${DOSSIA_AI_API_KEY:-}
+      DOSSIA_AI_BASE_URL: ${DOSSIA_AI_BASE_URL:-https://radoxai.com/v1}
+      DOSSIA_AI_MODEL: ${DOSSIA_AI_MODEL:-gpt-4o-mini}
+      DOSSIA_VAULT_ENABLED: ${DOSSIA_VAULT_ENABLED:-false}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_EXPIRATION_MS: ${JWT_EXPIRATION_MS:-86400000}
+      SPRING_PROFILES_ACTIVE: prod
+    networks:
+      - backend-net
+      - frontend-net
+
+  # ----------------------------------------------------------------------------
+  # 3. Web Client Tier: React 18 / Vite SPA (Pre-built GHCR)
+  # ----------------------------------------------------------------------------
+  frontend:
+    image: ghcr.io/mohamed-oulkadi/dossia-frontend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    networks:
+      - frontend-net
+
+  # ----------------------------------------------------------------------------
+  # 4. Gateway Tier: Nginx Reverse Proxy (Routed via Coolify Traefik on port 80)
+  # ----------------------------------------------------------------------------
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      - backend
+      - frontend
+    expose:
+      - "80"
+    volumes:
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - frontend-net
+
+# ==============================================================================
+# Network & Volume Definitions
+# ==============================================================================
+networks:
+  backend-net:
+    driver: bridge
+  frontend-net:
+    driver: bridge
+
+volumes:
+  dossia_pgdata:
+    driver: local
+  minio_data:
+    driver: local
