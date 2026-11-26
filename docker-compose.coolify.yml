@@ -13,7 +13,7 @@ services:
     environment:
       POSTGRES_DB: ${DB_NAME:-dossia_db}
       POSTGRES_USER: ${DB_USER:-dossia_user}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-}
     volumes:
       - dossia_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -34,7 +34,7 @@ services:
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-dossia_minio_admin}
-      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:?MINIO_SECRET_KEY is required}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-}
     volumes:
       - minio_data:/data
     networks:
@@ -56,16 +56,16 @@ services:
       DB_PORT: 5432
       DB_NAME: ${DB_NAME:-dossia_db}
       DB_USER: ${DB_USER:-dossia_user}
-      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+      DB_PASSWORD: ${DB_PASSWORD:-}
       MINIO_ENDPOINT: http://minio:9000
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-dossia_minio_admin}
-      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?MINIO_SECRET_KEY is required}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-}
       MINIO_BUCKET: ${MINIO_BUCKET:-dossia-medical-vault}
       DOSSIA_AI_API_KEY: ${DOSSIA_AI_API_KEY:-}
       DOSSIA_AI_BASE_URL: ${DOSSIA_AI_BASE_URL:-https://radoxai.com/v1}
       DOSSIA_AI_MODEL: ${DOSSIA_AI_MODEL:-gpt-4o-mini}
       DOSSIA_VAULT_ENABLED: ${DOSSIA_VAULT_ENABLED:-false}
-      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_SECRET: ${JWT_SECRET:-}
       JWT_EXPIRATION_MS: ${JWT_EXPIRATION_MS:-86400000}
       SPRING_PROFILES_ACTIVE: prod
     networks:
