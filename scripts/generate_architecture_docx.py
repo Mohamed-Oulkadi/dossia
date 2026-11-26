@@ -534,6 +534,13 @@ CHANGELOG_ENTRIES = [
         "modules": "backend:admin, backend:auth, frontend:auth, flyway:V14, scripts",
         "migrations": "V14__add_password_change_required.sql",
         "summary": "Resolved vulnerability SEC-02 (Universal Hardcoded Default Password on Tenant Provisioning / CWE-521 Weak Password Requirements). Completely eliminated hardcoded default passwords from AdminClinicService and AdminClinicController. Implemented SecureTemporaryPasswordGenerator using SecureRandom generating 16-character high-entropy temporary credentials with guaranteed character diversity. Added Flyway migration V14 provisioning users.password_change_required. Created UserNotificationService to dispatch one-time credentials securely. Built self-service password change API (POST /api/v1/auth/change-password) enforcing strict 12+ character complexity, revoking prior session tokens, and clearing the passwordChangeRequired flag. Added frontend ForcePasswordChangeModal blocking clinical navigation until temporary credentials are rotated. Created AdminPasswordSecurityTest (3/3 passed) and verified full regression suite (43/43 passed)."
+    },
+    {
+        "phase": "Phase 27: Production GitHub Actions CI/CD & Coolify VPS Deployment",
+        "date": "November 2026",
+        "modules": "ci-cd:github-actions, docker:ghcr, infra:coolify-vps",
+        "migrations": "N/A (CI/CD Automation & Release Pipeline)",
+        "summary": "Implemented production-ready GitHub Actions CI/CD workflow (.github/workflows/ci.yml) with 6 orchestrated jobs: (1) frontend-ci (Node 20, npm ci, oxlint, tsc -b && vite build), (2) backend-ci (Java 21 Temurin, ./mvnw test -B with Surefire report artifacts), (3) flyway-postgres-check (PostgreSQL 16 service verifying Flyway V1-V14 migrations and Hibernate schema validation), (4) compose-and-cndp-audit (docker compose config validation and CNDP Loi 09-08 .env git-tracking guard), (5) docker-build-and-push (Buildx multi-stage images for backend/frontend pushed to ghcr.io on main with GHA layer caching), and (6) deploy-coolify-vps (production environment SSH trigger via appleboy/ssh-action invoking Coolify deployment webhook/API on pushes to main)."
     }
 ]
 

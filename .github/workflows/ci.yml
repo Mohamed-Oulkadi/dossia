@@ -1,0 +1,242 @@
+name: Dossia CI/CD
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  frontend-ci:
+    name: Frontend Lint & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Oxlint
+        run: npm run lint
+
+      - name: Type-check and Vite production build
+        run: npm run build
+
+  backend-ci:
+    name: Backend Test & Modulith Verification
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Make Maven Wrapper executable
+        run: chmod +x mvnw
+
+      - name: Run JUnit & Spring Modulith test suite
+        run: ./mvnw test -B
+
+      - name: Upload Surefire test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-surefire-reports
+          path: backend/target/surefire-reports/
+          retention-days: 7
+
+  flyway-postgres-check:
+    name: PostgreSQL 16 Flyway Migration Check
+    runs-on: ubuntu-latest
+    needs: backend-ci
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: dossia_db
+          POSTGRES_USER: dossia_user
+          POSTGRES_PASSWORD: dossia_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U dossia_user -d dossia_db"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Make Maven Wrapper executable
+        run: chmod +x mvnw
+
+      - name: Verify Flyway migrations & Hibernate schema against PostgreSQL 16
+        run: |
+          ./mvnw test -B -Dtest=DossiaApplicationTests \
+            -Dspring.datasource.url=jdbc:postgresql://localhost:5432/dossia_db \
+            -Dspring.datasource.username=dossia_user \
+            -Dspring.datasource.password=dossia_ci_password \
+            -Dspring.datasource.driver-class-name=org.postgresql.Driver \
+            -Dspring.jpa.hibernate.ddl-auto=validate \
+            -Dspring.flyway.enabled=true \
+            -Ddossia.vault.enabled=false
+
+  compose-and-cndp-audit:
+    name: Docker Compose & CNDP Hygiene Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate docker-compose.yml configuration
+        run: |
+          cp .env.example .env
+          docker compose config -q
+          rm -f .env
+
+      - name: Verify no .env file is tracked in Git (CNDP Loi 09-08)
+        run: |
+          if git ls-files --error-unmatch .env >/dev/null 2>&1; then
+            echo "ERROR: .env must never be committed to version control."
+            exit 1
+          fi
+
+  docker-build-and-push:
+    name: Build & Push Docker Images
+    runs-on: ubuntu-latest
+    needs:
+      - frontend-ci
+      - backend-ci
+      - flyway-postgres-check
+      - compose-and-cndp-audit
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata for Backend image
+        id: meta-backend
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ github.repository_owner }}/dossia-backend
+          tags: |
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push Backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          tags: ${{ steps.meta-backend.outputs.tags }}
+          labels: ${{ steps.meta-backend.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Extract metadata for Frontend image
+        id: meta-frontend
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ github.repository_owner }}/dossia-frontend
+          tags: |
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push Frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          tags: ${{ steps.meta-frontend.outputs.tags }}
+          labels: ${{ steps.meta-frontend.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy-coolify-vps:
+    name: Deploy to Coolify VPS via SSH
+    runs-on: ubuntu-latest
+    needs: docker-build-and-push
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    environment: production
+    steps:
+      - name: Trigger Coolify deployment over SSH
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          COOLIFY_WEBHOOK_URL: ${{ secrets.COOLIFY_WEBHOOK_URL }}
+          COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_API_TOKEN }}
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: ${{ secrets.VPS_PORT || '22' }}
+          envs: COOLIFY_WEBHOOK_URL,COOLIFY_API_TOKEN
+          script: |
+            set -euo pipefail
+            if [ -z "${COOLIFY_WEBHOOK_URL:-}" ]; then
+              echo "ERROR: COOLIFY_WEBHOOK_URL secret is not configured."
+              exit 1
+            fi
+            echo "Triggering Coolify deployment..."
+            if [ -n "${COOLIFY_API_TOKEN:-}" ]; then
+              curl -fsS --retry 3 --retry-delay 5 \
+                -H "Authorization: Bearer ${COOLIFY_API_TOKEN}" \
+                "${COOLIFY_WEBHOOK_URL}"
+            else
+              curl -fsS --retry 3 --retry-delay 5 "${COOLIFY_WEBHOOK_URL}"
+            fi
+            echo "Coolify deployment triggered successfully."
