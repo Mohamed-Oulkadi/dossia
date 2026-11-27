@@ -237,11 +237,19 @@ jobs:
               exit 1
             fi
             echo "Triggering Coolify deployment..."
+            METHOD="GET"
+            case "${COOLIFY_WEBHOOK_URL}" in
+              */webhooks/*) METHOD="POST" ;;
+            esac
             if [ -n "${COOLIFY_API_TOKEN:-}" ]; then
-              curl -fsS --retry 3 --retry-delay 5 \
+              curl -fsS --retry 3 --retry-delay 5 -X "${METHOD}" \
+                -H "Authorization: Bearer ${COOLIFY_API_TOKEN}" \
+                "${COOLIFY_WEBHOOK_URL}" || \
+              curl -fsS --retry 3 --retry-delay 5 -X POST \
                 -H "Authorization: Bearer ${COOLIFY_API_TOKEN}" \
                 "${COOLIFY_WEBHOOK_URL}"
             else
-              curl -fsS --retry 3 --retry-delay 5 "${COOLIFY_WEBHOOK_URL}"
+              curl -fsS --retry 3 --retry-delay 5 -X "${METHOD}" "${COOLIFY_WEBHOOK_URL}" || \
+              curl -fsS --retry 3 --retry-delay 5 -X POST "${COOLIFY_WEBHOOK_URL}"
             fi
             echo "Coolify deployment triggered successfully."
