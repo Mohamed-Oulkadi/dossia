@@ -541,6 +541,13 @@ CHANGELOG_ENTRIES = [
         "modules": "ci-cd:github-actions, docker:ghcr, infra:coolify-vps",
         "migrations": "N/A (CI/CD Automation & Release Pipeline)",
         "summary": "Implemented production-ready GitHub Actions CI/CD workflow (.github/workflows/ci.yml) with 6 orchestrated jobs: (1) frontend-ci (Node 20, npm ci, oxlint, tsc -b && vite build), (2) backend-ci (Java 21 Temurin, ./mvnw test -B with Surefire report artifacts), (3) flyway-postgres-check (PostgreSQL 16 service verifying Flyway V1-V14 migrations and Hibernate schema validation), (4) compose-and-cndp-audit (docker compose config validation and CNDP Loi 09-08 .env git-tracking guard), (5) docker-build-and-push (Buildx multi-stage images for backend/frontend pushed to ghcr.io on main with GHA layer caching), and (6) deploy-coolify-vps (production environment SSH trigger via appleboy/ssh-action invoking Coolify deployment webhook/API on pushes to main)."
+    },
+    {
+        "phase": "Phase 28: Zero-Downtime Deploys, Healthchecks & Resource Limits",
+        "date": "November 2026",
+        "modules": "backend:config, docker:nginx, docker:coolify, ci-cd:github-actions",
+        "migrations": "N/A (Production Reliability & Zero-Downtime Rollouts)",
+        "summary": "Hardened production Coolify deployment for zero-downtime rollouts and bounded resource consumption: enabled Spring Boot graceful shutdown (server.shutdown=graceful, 30s lifecycle drain) and Actuator liveness/readiness probes (/actuator/health/readiness, show-details=when_authorized, restricted web exposure to health only) in application.yml, with application-prod.yml disabling Hibernate SQL pretty-printing. Added Nginx /healthz and proxied /api/health readiness endpoints in docker/nginx/default.conf (packaged via docker/nginx/Dockerfile). Configured container healthchecks, service_healthy dependency gating on nginx, stop_grace_period (35s), and configurable memory caps (mem_limit) across all 5 services in docker-compose.coolify.yml. Added multi-arch (amd64/arm64) GHCR image builds, Coolify compose config validation, and optional post-deploy live readiness polling (PRODUCTION_HEALTH_URL) in .github/workflows/ci.yml. Added HealthProbesIntegrationTest (3/3 passed; full backend suite 79/79 passed)."
     }
 ]
 
