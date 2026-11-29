@@ -3,8 +3,8 @@
 # CNDP (Loi 09-08) Secure Non-Root Container Execution
 # ==============================================================================
 
-# Stage 1: Build the Spring Boot executable JAR
-FROM eclipse-temurin:21-jdk-alpine AS builder
+# Stage 1: Build the Spring Boot executable JAR natively on the CI host architecture
+FROM --platform=$BUILDPLATFORM eclipse-temurin:21-jdk-alpine AS builder
 
 WORKDIR /build
 

@@ -2,8 +2,8 @@
 # Dossia Frontend — Multi-Stage Production Dockerfile (React 18 + Vite)
 # ==============================================================================
 
-# Stage 1: Build the SPA application
-FROM node:20-alpine AS builder
+# Stage 1: Build the SPA application natively on the CI host architecture
+FROM --platform=$BUILDPLATFORM node:20-alpine AS builder
 
 WORKDIR /app
 
