@@ -27,8 +27,8 @@ export interface VoiceConsultationExtract {
 export type VoiceScribeState =
   | 'IDLE'
   | 'RECORDING'
+  | 'REVIEW'
   | 'PROCESSING'
-  | 'READY_TO_FILL'
   | 'OFF_TOPIC'
   | 'COMPLETED'
   | 'ERROR'
@@ -61,6 +61,8 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const audioChunksRef = useRef<Blob[]>([])
+  const lastAudioBlobRef = useRef<Blob | null>(null)
+  const [hasRecordedAudio, setHasRecordedAudio] = useState(false)
   const streamRef = useRef<MediaStream | null>(null)
   const audioContextRef = useRef<AudioContext | null>(null)
   const analyserRef = useRef<AnalyserNode | null>(null)
@@ -70,11 +72,11 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
   const speechTranscriptRef = useRef<string>('')
   const [liveTranscript, setLiveTranscript] = useState<string>('')
 
-  // Step 1 API Mutation: Transcribe & validate clinical relevance WITHOUT auto-filling the form yet
+  // Step 2 API Mutation: Validate medical content & extract fields when user clicks "Remplir"
   const scribeMutation = useMutation<
     VoiceConsultationExtract,
     Error,
-    { audioBlob?: Blob; transcript?: string; consultationId?: string }
+    { audioBlob?: Blob | null; transcript?: string; consultationId?: string; onFilled?: () => void }
   >({
     mutationFn: async ({ audioBlob, transcript, consultationId }) => {
       const formData = new FormData()
@@ -107,7 +109,7 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
       )
       return response.data
     },
-    onSuccess: (data) => {
+    onSuccess: (data, variables) => {
       const preservedTranscript = (data.rawTranscript || speechTranscriptRef.current || '').trim()
       if (preservedTranscript) {
         speechTranscriptRef.current = preservedTranscript
@@ -123,13 +125,18 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
         setExtractedData(normalizedData)
         setState('OFF_TOPIC')
         toast.warning('Dictée hors sujet', {
-          description: 'Aucune information médicale détectée. Corrigez la dictée ou recommencez.',
+          description: 'Aucune information clinique détectée. Le formulaire n’a pas été modifié.',
         })
         return
       }
 
       setExtractedData(normalizedData)
-      setState('READY_TO_FILL')
+      setState('COMPLETED')
+      toast.success('Formulaire rempli depuis la dictée !', {
+        description: `${normalizedData.medications.length} médicament(s) identifié(s) · Constantes extraites`,
+      })
+      options?.onSuccess?.(normalizedData)
+      variables.onFilled?.()
     },
     onError: (err) => {
       setState('ERROR')
@@ -209,6 +216,8 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
     try {
       cleanupMediaResources()
       audioChunksRef.current = []
+      lastAudioBlobRef.current = null
+      setHasRecordedAudio(false)
       speechTranscriptRef.current = ''
       setLiveTranscript('')
       setExtractedData(null)
@@ -234,7 +243,6 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
 
       startAudioAnalyzer(stream)
 
-      // Start Web Speech API Recognition in French (captures live speech including short words)
       const SpeechRecognition =
         (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
       if (SpeechRecognition) {
@@ -310,9 +318,74 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
     }
   }, [cleanupMediaResources])
 
-  // Step 1: Stop recording, flush final speech-to-text, show transcript & validate relevance
-  const stopRecording = useCallback(
-    (consultationIdArg?: string | unknown) => {
+  // Step 1: Stop recording & simply show what was said (NO off-topic check yet)
+  const stopRecording = useCallback(() => {
+    const recorder = mediaRecorderRef.current
+    if (!recorder || recorder.state === 'inactive') return
+
+    const flushSpeechRecognition = new Promise<void>((resolve) => {
+      const recognition = speechRecognitionRef.current
+      if (!recognition) {
+        resolve()
+        return
+      }
+      let settled = false
+      const finish = () => {
+        if (!settled) {
+          settled = true
+          resolve()
+        }
+      }
+      const timer = window.setTimeout(finish, 300)
+      recognition.onend = () => {
+        window.clearTimeout(timer)
+        finish()
+      }
+      try {
+        recognition.stop()
+      } catch {
+        window.clearTimeout(timer)
+        finish()
+      }
+    })
+
+    recorder.onstop = async () => {
+      await flushSpeechRecognition
+      const mime = recorder.mimeType || 'audio/webm'
+      const audioBlob = new Blob(audioChunksRef.current, { type: mime })
+      const capturedTranscript = speechTranscriptRef.current.trim()
+      cleanupMediaResources()
+
+      if (audioBlob.size === 0 && !capturedTranscript) {
+        setState('ERROR')
+        toast.error('Aucun son enregistré', {
+          description: 'Veuillez parler distinctement dans le micro.',
+        })
+        return
+      }
+
+      lastAudioBlobRef.current = audioBlob.size > 0 ? audioBlob : null
+      setHasRecordedAudio(audioBlob.size > 0)
+      setLiveTranscript(capturedTranscript)
+      setState('REVIEW')
+    }
+
+    recorder.stop()
+  }, [cleanupMediaResources])
+
+  // Step 2: Validate medical relevance & fill consultation form on "Remplir"
+  const fillFromTranscript = useCallback(
+    (transcriptOverride?: string, consultationIdArg?: string | unknown, onFilled?: () => void) => {
+      const text = (transcriptOverride ?? speechTranscriptRef.current).trim()
+      const audioBlob = transcriptOverride !== undefined ? null : lastAudioBlobRef.current
+
+      if (!text && (!audioBlob || audioBlob.size === 0)) {
+        toast.warning('Transcription vide', {
+          description: 'Saisissez ou dictez du texte avant de remplir le formulaire.',
+        })
+        return
+      }
+
       const safeConsultationId =
         typeof consultationIdArg === 'string' &&
         consultationIdArg !== '[object Object]' &&
@@ -320,82 +393,23 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
           ? consultationIdArg.trim()
           : undefined
 
-      const recorder = mediaRecorderRef.current
-      if (!recorder || recorder.state === 'inactive') return
-
-      setState('PROCESSING')
-
-      // Flush final Web Speech recognition results before reading speechTranscriptRef
-      const flushSpeechRecognition = new Promise<void>((resolve) => {
-        const recognition = speechRecognitionRef.current
-        if (!recognition) {
-          resolve()
-          return
-        }
-        let settled = false
-        const finish = () => {
-          if (!settled) {
-            settled = true
-            resolve()
-          }
-        }
-        const timer = window.setTimeout(finish, 300)
-        recognition.onend = () => {
-          window.clearTimeout(timer)
-          finish()
-        }
-        try {
-          recognition.stop()
-        } catch {
-          window.clearTimeout(timer)
-          finish()
-        }
-      })
-
-      recorder.onstop = async () => {
-        await flushSpeechRecognition
-        const mime = recorder.mimeType || 'audio/webm'
-        const audioBlob = new Blob(audioChunksRef.current, { type: mime })
-        const capturedTranscript = speechTranscriptRef.current.trim()
-        cleanupMediaResources()
-
-        if (audioBlob.size === 0 && !capturedTranscript) {
-          setState('ERROR')
-          toast.error('Aucun son enregistré', {
-            description: 'Veuillez parler distinctement dans le micro.',
-          })
-          return
-        }
-
-        scribeMutation.mutate({
-          audioBlob,
-          transcript: capturedTranscript,
-          consultationId: safeConsultationId,
-        })
+      if (text) {
+        speechTranscriptRef.current = text
+        setLiveTranscript(text)
       }
 
-      recorder.stop()
+      setState('PROCESSING')
+      scribeMutation.mutate({
+        audioBlob,
+        transcript: text,
+        consultationId: safeConsultationId,
+        onFilled,
+      })
     },
-    [cleanupMediaResources, scribeMutation]
+    [scribeMutation]
   )
 
-  // Step 2: Apply validated extract into the consultation form
-  const applyExtractToForm = useCallback(() => {
-    if (!extractedData || !hasClinicalExtractContent(extractedData)) {
-      toast.warning('Impossible de remplir le formulaire', {
-        description: 'La dictée est hors sujet ou ne contient aucune donnée médicale.',
-      })
-      return false
-    }
-    setState('COMPLETED')
-    toast.success('Formulaire rempli depuis la dictée !', {
-      description: `${extractedData.medications.length} médicament(s) · Données cliniques appliquées`,
-    })
-    options?.onSuccess?.(extractedData)
-    return true
-  }, [extractedData, options])
-
-  // Cancel recording without sending
+  // Cancel recording without keeping anything
   const cancelRecording = useCallback(() => {
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       mediaRecorderRef.current.onstop = null
@@ -403,47 +417,21 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
     }
     cleanupMediaResources()
     audioChunksRef.current = []
+    lastAudioBlobRef.current = null
+    setHasRecordedAudio(false)
     speechTranscriptRef.current = ''
     setLiveTranscript('')
     setState('IDLE')
     setRecordingSeconds(0)
   }, [cleanupMediaResources])
 
-  // Update edited transcript locally (invalidates prior fill readiness until re-analyzed)
+  // Update edited transcript locally (resets OFF_TOPIC state back to REVIEW so user can click Remplir again)
   const updateTranscript = useCallback((nextTranscript: string) => {
     speechTranscriptRef.current = nextTranscript
     setLiveTranscript(nextTranscript)
     setExtractedData((prev) => (prev ? { ...prev, rawTranscript: nextTranscript } : prev))
-    setState('IDLE')
+    setState((prev) => (prev === 'OFF_TOPIC' || prev === 'ERROR' ? 'REVIEW' : prev))
   }, [])
-
-  // Re-run medical extraction & validation from an edited transcript
-  const reprocessTranscript = useCallback(
-    (editedTranscript: string, consultationIdArg?: string | unknown) => {
-      const clean = editedTranscript.trim()
-      if (!clean) {
-        toast.warning('Transcription vide', {
-          description: 'Saisissez ou dictez du texte avant de vérifier la dictée.',
-        })
-        return
-      }
-      const safeConsultationId =
-        typeof consultationIdArg === 'string' &&
-        consultationIdArg !== '[object Object]' &&
-        consultationIdArg.trim() !== ''
-          ? consultationIdArg.trim()
-          : undefined
-
-      speechTranscriptRef.current = clean
-      setLiveTranscript(clean)
-      setState('PROCESSING')
-      scribeMutation.mutate({
-        transcript: clean,
-        consultationId: safeConsultationId,
-      })
-    },
-    [scribeMutation]
-  )
 
   // Reset to initial
   const reset = useCallback(() => {
@@ -461,16 +449,13 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
     }
   }, [cleanupMediaResources])
 
-  const canFillForm =
-    (state === 'READY_TO_FILL' || state === 'COMPLETED') &&
-    hasClinicalExtractContent(extractedData)
-
   return {
     state,
     isRecording: state === 'RECORDING',
+    isReviewing: state === 'REVIEW',
     isProcessing: state === 'PROCESSING',
     isOffTopic: state === 'OFF_TOPIC',
-    canFillForm,
+    hasRecordedAudio,
     recordingSeconds,
     audioLevel,
     extractedData,
@@ -478,10 +463,9 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
     error,
     startRecording,
     stopRecording,
-    applyExtractToForm,
+    fillFromTranscript,
     cancelRecording,
     updateTranscript,
-    reprocessTranscript,
     reset,
   }
 }

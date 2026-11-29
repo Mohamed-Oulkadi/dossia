@@ -469,17 +469,16 @@ export default function ConsultationWorkspace() {
           isRecording={voiceScribe.isRecording}
           isProcessing={voiceScribe.isProcessing}
           isOffTopic={voiceScribe.isOffTopic}
-          canFillForm={voiceScribe.canFillForm}
+          hasRecordedAudio={voiceScribe.hasRecordedAudio}
           recordingSeconds={voiceScribe.recordingSeconds}
           audioLevel={voiceScribe.audioLevel}
           extractedData={voiceScribe.extractedData}
           liveTranscript={voiceScribe.liveTranscript}
           onStartRecording={voiceScribe.startRecording}
           onStopRecording={voiceScribe.stopRecording}
-          onApplyToForm={voiceScribe.applyExtractToForm}
+          onFillFromTranscript={voiceScribe.fillFromTranscript}
           onCancelRecording={voiceScribe.cancelRecording}
           onUpdateTranscript={voiceScribe.updateTranscript}
-          onReprocessTranscript={voiceScribe.reprocessTranscript}
           onReset={voiceScribe.reset}
         />
 
