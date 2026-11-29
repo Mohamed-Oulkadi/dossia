@@ -1,6 +1,6 @@
 /**
  * VoiceScribeBar — 2-Step Medical Voice Dictation Bar & Real-Time Modal
- * Step 1: Terminer — stops mic and displays raw spoken text in real time (even if off-topic), with Edit & Copy.
+ * Step 1: Terminer — stops mic and displays raw spoken text (live Web Speech API, backend STT, or local Whisper fallback), with Edit & Copy.
  * Step 2: Remplir  — runs clinical validation & extraction; fills the form if medical, or warns "Hors sujet" if not.
  * Strict CNDP Loi 09-08 compliance (Zero-PII audio streaming).
  */
@@ -36,9 +36,11 @@ import type { VoiceConsultationExtract, VoiceScribeState } from '@/hooks/use-voi
 interface VoiceScribeBarProps {
   state: VoiceScribeState
   isRecording: boolean
+  isTranscribing?: boolean
   isProcessing: boolean
   isOffTopic: boolean
   hasRecordedAudio: boolean
+  transcriptionStatus?: string
   recordingSeconds: number
   audioLevel: number
   extractedData: VoiceConsultationExtract | null
@@ -58,9 +60,11 @@ interface VoiceScribeBarProps {
 export function VoiceScribeBar({
   state,
   isRecording,
+  isTranscribing = false,
   isProcessing,
   isOffTopic,
   hasRecordedAudio,
+  transcriptionStatus = '',
   recordingSeconds,
   audioLevel,
   extractedData,
@@ -89,6 +93,8 @@ export function VoiceScribeBar({
         (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition
     )
 
+  const isBusy = isTranscribing || isProcessing
+
   const handleOpenAndStart = useCallback(() => {
     setIsEditing(false)
     setDraftTranscript('')
@@ -109,7 +115,7 @@ export function VoiceScribeBar({
         e.preventDefault()
         if (isRecording) {
           onStopRecording()
-        } else if (!isProcessing) {
+        } else if (!isBusy) {
           handleOpenAndStart()
         }
       }
@@ -117,7 +123,7 @@ export function VoiceScribeBar({
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [isRecording, isProcessing, handleOpenAndStart, onStopRecording])
+  }, [isRecording, isBusy, handleOpenAndStart, onStopRecording])
 
   const formatTimer = (seconds: number) => {
     const mins = Math.floor(seconds / 60)
@@ -181,14 +187,15 @@ export function VoiceScribeBar({
   }
 
   const hasTranscript = activeTranscript.length > 0
-  const canClickFill = !isProcessing && (isEditing ? draftTranscript.trim().length > 0 : hasTranscript || hasRecordedAudio)
+  const canClickFill =
+    !isBusy && (isEditing ? draftTranscript.trim().length > 0 : hasTranscript || hasRecordedAudio)
 
   return (
     <div className="w-full bg-white dark:bg-zinc-950 border-b border-zinc-200 dark:border-zinc-800 transition-colors">
       <div className="px-4 py-2 flex flex-wrap items-center justify-between gap-3">
         {/* ── Left: Scribe Actions & Waveform ── */}
         <div className="flex flex-wrap items-center gap-3 min-w-0">
-          {!isRecording && !isProcessing && (
+          {!isRecording && !isBusy && (
             <div className="flex items-center gap-2.5">
               <Button
                 type="button"
@@ -279,6 +286,15 @@ export function VoiceScribeBar({
             </div>
           )}
 
+          {isTranscribing && (
+            <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-md bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300">
+              <Loader2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 animate-spin" />
+              <span className="text-xs font-medium animate-pulse">
+                {transcriptionStatus || 'Transcription de votre dictée en cours…'}
+              </span>
+            </div>
+          )}
+
           {isProcessing && (
             <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-md bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300">
               <Loader2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 animate-spin" />
@@ -309,7 +325,7 @@ export function VoiceScribeBar({
             </Badge>
           )}
 
-          {(hasTranscript || hasRecordedAudio || isRecording || isProcessing) && (
+          {(hasTranscript || hasRecordedAudio || isRecording || isBusy) && (
             <Button
               type="button"
               variant="ghost"
@@ -322,7 +338,7 @@ export function VoiceScribeBar({
             </Button>
           )}
 
-          {(hasTranscript || hasRecordedAudio) && !isRecording && !isProcessing && (
+          {(hasTranscript || hasRecordedAudio) && !isRecording && !isBusy && (
             <Button
               type="button"
               variant="ghost"
@@ -379,6 +395,13 @@ export function VoiceScribeBar({
                   </div>
                 )}
 
+                {isTranscribing && (
+                  <Badge variant="outline" className="gap-1 text-[10px] font-mono text-zinc-600 dark:text-zinc-300">
+                    <Loader2 className="w-3 h-3 animate-spin text-emerald-600" />
+                    Transcription…
+                  </Badge>
+                )}
+
                 {isProcessing && (
                   <Badge variant="outline" className="gap-1 text-[10px] font-mono text-zinc-600 dark:text-zinc-300">
                     <Loader2 className="w-3 h-3 animate-spin text-emerald-600" />
@@ -386,7 +409,7 @@ export function VoiceScribeBar({
                   </Badge>
                 )}
 
-                {!isRecording && !isProcessing && state === 'COMPLETED' && (
+                {!isRecording && !isBusy && state === 'COMPLETED' && (
                   <Badge
                     variant="outline"
                     className="gap-1 text-[10px] font-mono text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30"
@@ -396,7 +419,7 @@ export function VoiceScribeBar({
                   </Badge>
                 )}
 
-                {!isRecording && !isProcessing && isOffTopic && (
+                {!isRecording && !isBusy && isOffTopic && (
                   <Badge
                     variant="outline"
                     className="gap-1 text-[10px] font-mono text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-800 bg-amber-50/60 dark:bg-amber-950/30"
@@ -410,7 +433,9 @@ export function VoiceScribeBar({
             <DialogDescription>
               {isRecording
                 ? 'Votre dictée s’affiche en temps réel. Cliquez sur « 1. Terminer » lorsque vous avez fini de parler.'
-                : 'Vérifiez, éditez ou copiez le texte ci-dessous, puis cliquez sur « 2. Remplir » pour analyser et remplir le formulaire.'}
+                : isTranscribing
+                  ? 'Conversion et transcription de ce que vous venez de dire…'
+                  : 'Vérifiez, éditez ou copiez le texte ci-dessous, puis cliquez sur « 2. Remplir » pour analyser et remplir le formulaire.'}
             </DialogDescription>
           </DialogHeader>
 
@@ -438,8 +463,8 @@ export function VoiceScribeBar({
             </div>
           )}
 
-          {/* Off-topic alert — shown ONLY after clicking Step 2 (Remplir) */}
-          {!isRecording && !isProcessing && isOffTopic && (
+          {/* Off-topic alert — shown ONLY after clicking Step 2 (2. Remplir) */}
+          {!isRecording && !isBusy && isOffTopic && (
             <div className="flex items-start gap-2.5 p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200">
               <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
               <div className="space-y-0.5">
@@ -451,7 +476,7 @@ export function VoiceScribeBar({
             </div>
           )}
 
-          {!isRecording && !isProcessing && state === 'COMPLETED' && extractedData && (
+          {!isRecording && !isBusy && state === 'COMPLETED' && extractedData && (
             <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60 text-[11px] text-emerald-900 dark:text-emerald-200">
               <span className="font-medium flex items-center gap-1.5">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
@@ -482,7 +507,7 @@ export function VoiceScribeBar({
                 {isRecording ? 'Transcription en temps réel' : 'Texte de la dictée'}
               </span>
 
-              {!isRecording && !isProcessing && (hasTranscript || isEditing) && (
+              {!isRecording && !isBusy && (
                 <div className="flex items-center gap-1.5">
                   {!isEditing ? (
                     <Button
@@ -519,25 +544,27 @@ export function VoiceScribeBar({
                     </>
                   )}
 
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={handleCopyTranscript}
-                    className="h-7 px-2.5 text-[11px] gap-1 cursor-pointer"
-                  >
-                    {hasCopiedTranscript ? (
-                      <>
-                        <Check className="w-3 h-3 text-emerald-600" />
-                        <span>Copié</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3 h-3" />
-                        <span>Copier</span>
-                      </>
-                    )}
-                  </Button>
+                  {hasTranscript && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={handleCopyTranscript}
+                      className="h-7 px-2.5 text-[11px] gap-1 cursor-pointer"
+                    >
+                      {hasCopiedTranscript ? (
+                        <>
+                          <Check className="w-3 h-3 text-emerald-600" />
+                          <span>Copié</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Copier</span>
+                        </>
+                      )}
+                    </Button>
+                  )}
                 </div>
               )}
             </div>
@@ -548,7 +575,7 @@ export function VoiceScribeBar({
                 onChange={(e) => setDraftTranscript(e.target.value)}
                 rows={6}
                 className="w-full p-3 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-emerald-500/60 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 font-mono text-xs leading-relaxed text-zinc-900 dark:text-zinc-100 resize-y"
-                placeholder="Modifiez le texte de la dictée vocale…"
+                placeholder="Modifiez ou saisissez le texte de la dictée vocale…"
                 autoFocus
               />
             ) : (
@@ -560,16 +587,21 @@ export function VoiceScribeBar({
                       <span className="inline-block w-1.5 h-3.5 ml-1 align-middle bg-emerald-500 animate-pulse" />
                     )}
                   </>
+                ) : isTranscribing ? (
+                  <span className="flex items-center gap-2 text-zinc-600 dark:text-zinc-300">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600 shrink-0" />
+                    <span>{transcriptionStatus || 'Transcription de votre voix en cours…'}</span>
+                  </span>
                 ) : (
                   <span className="text-zinc-400 italic">
                     {isRecording
                       ? speechRecognitionSupported
                         ? 'En écoute… Parlez distinctement (ex: « hello » ou vos observations cliniques).'
-                        : 'Enregistrement audio actif — cliquez sur « 1. Terminer » puis « 2. Remplir ».'
+                        : 'Enregistrement audio actif — cliquez sur « 1. Terminer » pour afficher votre texte.'
                       : isProcessing
                         ? 'Analyse médicale et extraction en cours…'
                         : hasRecordedAudio
-                          ? 'Audio enregistré (reconnaissance vocale temps réel indisponible sur ce navigateur). Cliquez sur « 2. Remplir » pour transcrire et analyser.'
+                          ? 'Aucune parole détectée automatiquement. Cliquez sur « Éditer » pour saisir votre texte, ou sur « Nouvelle dictée ».'
                           : 'Aucun texte dicté pour le moment.'}
                   </span>
                 )}
@@ -607,7 +639,7 @@ export function VoiceScribeBar({
                   variant="outline"
                   size="sm"
                   onClick={handleOpenAndStart}
-                  disabled={isProcessing}
+                  disabled={isBusy}
                   className="gap-1.5 text-xs cursor-pointer"
                 >
                   <Mic className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -619,12 +651,16 @@ export function VoiceScribeBar({
                   variant="ghost"
                   size="sm"
                   onClick={() => {
-                    setIsEditing(false)
-                    setIsModalOpen(false)
+                    if (isTranscribing) {
+                      handleCancelFromModal()
+                    } else {
+                      setIsEditing(false)
+                      setIsModalOpen(false)
+                    }
                   }}
                   className="text-xs cursor-pointer"
                 >
-                  Fermer
+                  {isTranscribing ? 'Annuler' : 'Fermer'}
                 </Button>
 
                 {/* Step 2: Remplir — validates medical relevance & fills consultation form */}

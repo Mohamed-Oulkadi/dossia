@@ -467,9 +467,11 @@ export default function ConsultationWorkspace() {
         <VoiceScribeBar
           state={voiceScribe.state}
           isRecording={voiceScribe.isRecording}
+          isTranscribing={voiceScribe.isTranscribing}
           isProcessing={voiceScribe.isProcessing}
           isOffTopic={voiceScribe.isOffTopic}
           hasRecordedAudio={voiceScribe.hasRecordedAudio}
+          transcriptionStatus={voiceScribe.transcriptionStatus}
           recordingSeconds={voiceScribe.recordingSeconds}
           audioLevel={voiceScribe.audioLevel}
           extractedData={voiceScribe.extractedData}

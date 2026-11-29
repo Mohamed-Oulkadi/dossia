@@ -1,6 +1,8 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { apiClient } from '@/lib/api-client'
+import { decodeAudioTo16kMono, encodePcm16WavBlob } from '@/lib/audio-wav'
+import { transcribeAudioLocally } from '@/lib/local-whisper'
 import { toast } from 'sonner'
 
 export interface ExtractedMedication {
@@ -27,6 +29,7 @@ export interface VoiceConsultationExtract {
 export type VoiceScribeState =
   | 'IDLE'
   | 'RECORDING'
+  | 'TRANSCRIBING'
   | 'REVIEW'
   | 'PROCESSING'
   | 'OFF_TOPIC'
@@ -52,12 +55,26 @@ export function hasClinicalExtractContent(data: VoiceConsultationExtract | null)
   )
 }
 
+type SpeechRecognitionCtor = new () => {
+  continuous: boolean
+  interimResults: boolean
+  lang: string
+  maxAlternatives: number
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal?: boolean }> }) => void) | null
+  onerror: ((event: { error: string }) => void) | null
+  onend: (() => void) | null
+  start: () => void
+  stop: () => void
+  abort: () => void
+}
+
 export function useVoiceScribe(options?: UseVoiceScribeOptions) {
   const [state, setState] = useState<VoiceScribeState>('IDLE')
   const [recordingSeconds, setRecordingSeconds] = useState(0)
   const [audioLevel, setAudioLevel] = useState(0)
   const [extractedData, setExtractedData] = useState<VoiceConsultationExtract | null>(null)
   const [error, setError] = useState<Error | null>(null)
+  const [transcriptionStatus, setTranscriptionStatus] = useState('')
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const audioChunksRef = useRef<Blob[]>([])
@@ -68,11 +85,18 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
   const analyserRef = useRef<AnalyserNode | null>(null)
   const animFrameRef = useRef<number | null>(null)
   const timerIntervalRef = useRef<number | null>(null)
-  const speechRecognitionRef = useRef<any>(null)
+
+  const speechRecognitionRef = useRef<InstanceType<SpeechRecognitionCtor> | null>(null)
+  const committedTranscriptRef = useRef<string>('')
+  const sessionTranscriptRef = useRef<string>('')
   const speechTranscriptRef = useRef<string>('')
+  const recognitionErrorRef = useRef<string | null>(null)
+  const isRecordingActiveRef = useRef<boolean>(false)
+  const isStoppingRef = useRef<boolean>(false)
+  const transcriptionRunIdRef = useRef<number>(0)
   const [liveTranscript, setLiveTranscript] = useState<string>('')
 
-  // Step 2 API Mutation: Validate medical content & extract fields when user clicks "Remplir"
+  // Step 2 API Mutation: Validate medical content & extract fields when user clicks "2. Remplir"
   const scribeMutation = useMutation<
     VoiceConsultationExtract,
     Error,
@@ -81,7 +105,8 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
     mutationFn: async ({ audioBlob, transcript, consultationId }) => {
       const formData = new FormData()
       if (audioBlob && audioBlob.size > 0) {
-        formData.append('audio', audioBlob, 'dictee_medicale.webm')
+        const ext = audioBlob.type.includes('wav') ? 'wav' : 'webm'
+        formData.append('audio', audioBlob, `dictee_medicale.${ext}`)
       }
       if (transcript && transcript.trim() !== '') {
         formData.append('transcript', transcript.trim())
@@ -151,7 +176,9 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
   // Audio level analyzer loop
   const startAudioAnalyzer = (stream: MediaStream) => {
     try {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
       const audioCtx = new AudioCtx()
       audioContextRef.current = audioCtx
 
@@ -197,7 +224,9 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
       try {
         speechRecognitionRef.current.onend = null
         speechRecognitionRef.current.abort()
-      } catch (_) {}
+      } catch {
+        // Ignore abort cleanup error
+      }
       speechRecognitionRef.current = null
     }
     if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
@@ -211,14 +240,169 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
     setAudioLevel(0)
   }, [])
 
+  const launchSpeechRecognitionSession = useCallback(() => {
+    const win = window as unknown as {
+      SpeechRecognition?: SpeechRecognitionCtor
+      webkitSpeechRecognition?: SpeechRecognitionCtor
+    }
+    const SpeechRecognition = win.SpeechRecognition || win.webkitSpeechRecognition
+    if (!SpeechRecognition) {
+      return
+    }
+
+    const startSession = () => {
+      if (!isRecordingActiveRef.current || recognitionErrorRef.current) {
+        return
+      }
+      try {
+        const recognition = new SpeechRecognition()
+        recognition.continuous = true
+        recognition.interimResults = true
+        recognition.lang = 'fr-FR'
+        recognition.maxAlternatives = 1
+
+        recognition.onresult = (event) => {
+          let finalPart = ''
+          let interimPart = ''
+          for (let i = 0; i < event.results.length; i++) {
+            const segment = event.results[i][0]?.transcript ?? ''
+            if (event.results[i].isFinal) {
+              finalPart += segment + ' '
+            } else {
+              interimPart += segment + ' '
+            }
+          }
+          const sessionClean = `${finalPart} ${interimPart}`.replace(/\s+/g, ' ').trim()
+          sessionTranscriptRef.current = sessionClean
+          const combined = `${committedTranscriptRef.current} ${sessionClean}`.replace(/\s+/g, ' ').trim()
+          speechTranscriptRef.current = combined
+          setLiveTranscript(combined)
+        }
+
+        recognition.onerror = (e) => {
+          if (e.error === 'no-speech' || e.error === 'aborted') {
+            return
+          }
+          recognitionErrorRef.current = e.error
+          console.warn('SpeechRecognition notice:', e.error)
+        }
+
+        recognition.onend = () => {
+          if (sessionTranscriptRef.current) {
+            committedTranscriptRef.current = `${committedTranscriptRef.current} ${sessionTranscriptRef.current}`
+              .replace(/\s+/g, ' ')
+              .trim()
+            sessionTranscriptRef.current = ''
+            speechTranscriptRef.current = committedTranscriptRef.current
+            setLiveTranscript(committedTranscriptRef.current)
+          }
+
+          // Keep live speech recognition alive across natural pauses while recording
+          if (isRecordingActiveRef.current && !isStoppingRef.current && !recognitionErrorRef.current) {
+            window.setTimeout(startSession, 80)
+          }
+        }
+
+        recognition.start()
+        speechRecognitionRef.current = recognition
+      } catch (e) {
+        recognitionErrorRef.current = 'start-failed'
+        console.warn('Web Speech Recognition could not start:', e)
+      }
+    }
+
+    startSession()
+  }, [])
+
+  // Step 1 Fallback Audio Transcription when Web Speech API was unavailable or produced empty text
+  const transcribeAudioFallback = useCallback(async (rawBlob: Blob, runId: number) => {
+    try {
+      setTranscriptionStatus('Préparation de l’audio…')
+      let uploadBlob: Blob = rawBlob
+      const pcm = await decodeAudioTo16kMono(rawBlob)
+      if (pcm && pcm.length > 0) {
+        uploadBlob = encodePcm16WavBlob(pcm, 16000)
+        lastAudioBlobRef.current = uploadBlob
+      }
+
+      if (transcriptionRunIdRef.current !== runId) return
+
+      // Tier 2: Backend raw transcription endpoint (Step 1 only — zero off-topic rejection)
+      setTranscriptionStatus('Transcription de votre dictée en cours…')
+      try {
+        const formData = new FormData()
+        const ext = uploadBlob.type.includes('wav') ? 'wav' : 'webm'
+        formData.append('audio', uploadBlob, `dictee_step1.${ext}`)
+        const res = await apiClient.post<{ transcript?: string }>(
+          '/consultations/voice-scribe/transcribe',
+          formData,
+          {
+            headers: { 'Content-Type': 'multipart/form-data' },
+            timeout: 25000,
+          }
+        )
+        if (transcriptionRunIdRef.current !== runId) return
+        const serverTranscript = (res.data?.transcript ?? '').trim()
+        if (serverTranscript) {
+          committedTranscriptRef.current = serverTranscript
+          speechTranscriptRef.current = serverTranscript
+          setLiveTranscript(serverTranscript)
+          setTranscriptionStatus('')
+          setState('REVIEW')
+          return
+        }
+      } catch {
+        // Proceed cleanly to local in-browser Whisper fallback
+      }
+
+      if (transcriptionRunIdRef.current !== runId) return
+
+      // Tier 3: In-browser Whisper Web Worker fallback (works in Firefox/Brave/any modern browser)
+      setTranscriptionStatus('Initialisation de la transcription locale…')
+      try {
+        const localText = await transcribeAudioLocally(rawBlob, (statusMsg) => {
+          if (transcriptionRunIdRef.current === runId) {
+            setTranscriptionStatus(statusMsg)
+          }
+        })
+        if (transcriptionRunIdRef.current !== runId) return
+        if (localText) {
+          committedTranscriptRef.current = localText
+          speechTranscriptRef.current = localText
+          setLiveTranscript(localText)
+          setTranscriptionStatus('')
+          setState('REVIEW')
+          return
+        }
+      } catch (localErr) {
+        console.warn('Local browser Whisper fallback unavailable:', localErr)
+      }
+
+      if (transcriptionRunIdRef.current !== runId) return
+      setTranscriptionStatus('')
+      setState('REVIEW')
+    } catch {
+      if (transcriptionRunIdRef.current !== runId) return
+      setTranscriptionStatus('')
+      setState('REVIEW')
+    }
+  }, [])
+
   // Start recording
   const startRecording = useCallback(async () => {
     try {
+      transcriptionRunIdRef.current += 1
       cleanupMediaResources()
       audioChunksRef.current = []
       lastAudioBlobRef.current = null
       setHasRecordedAudio(false)
+      committedTranscriptRef.current = ''
+      sessionTranscriptRef.current = ''
       speechTranscriptRef.current = ''
+      recognitionErrorRef.current = null
+      isRecordingActiveRef.current = false
+      isStoppingRef.current = false
+      setTranscriptionStatus('')
       setLiveTranscript('')
       setExtractedData(null)
       setRecordingSeconds(0)
@@ -240,41 +424,10 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
         },
       })
       streamRef.current = stream
+      isRecordingActiveRef.current = true
 
       startAudioAnalyzer(stream)
-
-      const SpeechRecognition =
-        (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-      if (SpeechRecognition) {
-        try {
-          const recognition = new SpeechRecognition()
-          recognition.continuous = true
-          recognition.interimResults = true
-          recognition.lang = 'fr-FR'
-          recognition.maxAlternatives = 1
-
-          recognition.onresult = (event: any) => {
-            let current = ''
-            for (let i = 0; i < event.results.length; i++) {
-              current += event.results[i][0].transcript + ' '
-            }
-            const clean = current.trim()
-            speechTranscriptRef.current = clean
-            setLiveTranscript(clean)
-          }
-
-          recognition.onerror = (e: any) => {
-            if (e.error !== 'no-speech' && e.error !== 'aborted') {
-              console.warn('SpeechRecognition notice:', e.error)
-            }
-          }
-
-          recognition.start()
-          speechRecognitionRef.current = recognition
-        } catch (e) {
-          console.warn('Web Speech Recognition could not start:', e)
-        }
-      }
+      launchSpeechRecognitionSession()
 
       const mimeTypes = [
         'audio/webm;codecs=opus',
@@ -308,6 +461,7 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
         setRecordingSeconds((prev) => prev + 1)
       }, 1000)
     } catch (err) {
+      isRecordingActiveRef.current = false
       cleanupMediaResources()
       setState('ERROR')
       const message = err instanceof Error ? err.message : 'Accès au microphone refusé'
@@ -316,16 +470,19 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
         description: message,
       })
     }
-  }, [cleanupMediaResources])
+  }, [cleanupMediaResources, launchSpeechRecognitionSession])
 
-  // Step 1: Stop recording & simply show what was said (NO off-topic check yet)
+  // Step 1: Stop recording & ensure spoken text is displayed (NO off-topic check yet)
   const stopRecording = useCallback(() => {
     const recorder = mediaRecorderRef.current
     if (!recorder || recorder.state === 'inactive') return
 
+    isRecordingActiveRef.current = false
+    isStoppingRef.current = true
+
     const flushSpeechRecognition = new Promise<void>((resolve) => {
       const recognition = speechRecognitionRef.current
-      if (!recognition) {
+      if (!recognition || recognitionErrorRef.current) {
         resolve()
         return
       }
@@ -336,8 +493,16 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
           resolve()
         }
       }
-      const timer = window.setTimeout(finish, 300)
+      const timer = window.setTimeout(finish, 1500)
       recognition.onend = () => {
+        if (sessionTranscriptRef.current) {
+          committedTranscriptRef.current = `${committedTranscriptRef.current} ${sessionTranscriptRef.current}`
+            .replace(/\s+/g, ' ')
+            .trim()
+          sessionTranscriptRef.current = ''
+          speechTranscriptRef.current = committedTranscriptRef.current
+          setLiveTranscript(committedTranscriptRef.current)
+        }
         window.clearTimeout(timer)
         finish()
       }
@@ -366,14 +531,24 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
 
       lastAudioBlobRef.current = audioBlob.size > 0 ? audioBlob : null
       setHasRecordedAudio(audioBlob.size > 0)
-      setLiveTranscript(capturedTranscript)
-      setState('REVIEW')
+
+      if (capturedTranscript) {
+        setLiveTranscript(capturedTranscript)
+        setState('REVIEW')
+        return
+      }
+
+      // If Web Speech API produced empty text (e.g. Firefox/Brave/network block),
+      // run Step 1 automatic transcription so the user sees what they said before Step 2.
+      const runId = ++transcriptionRunIdRef.current
+      setState('TRANSCRIBING')
+      void transcribeAudioFallback(audioBlob, runId)
     }
 
     recorder.stop()
-  }, [cleanupMediaResources])
+  }, [cleanupMediaResources, transcribeAudioFallback])
 
-  // Step 2: Validate medical relevance & fill consultation form on "Remplir"
+  // Step 2: Validate medical relevance & fill consultation form on "2. Remplir"
   const fillFromTranscript = useCallback(
     (transcriptOverride?: string, consultationIdArg?: string | unknown, onFilled?: () => void) => {
       const text = (transcriptOverride ?? speechTranscriptRef.current).trim()
@@ -394,6 +569,7 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
           : undefined
 
       if (text) {
+        committedTranscriptRef.current = text
         speechTranscriptRef.current = text
         setLiveTranscript(text)
       }
@@ -409,8 +585,11 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
     [scribeMutation]
   )
 
-  // Cancel recording without keeping anything
+  // Cancel recording or transcription without keeping anything
   const cancelRecording = useCallback(() => {
+    transcriptionRunIdRef.current += 1
+    isRecordingActiveRef.current = false
+    isStoppingRef.current = false
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       mediaRecorderRef.current.onstop = null
       mediaRecorderRef.current.stop()
@@ -419,7 +598,10 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
     audioChunksRef.current = []
     lastAudioBlobRef.current = null
     setHasRecordedAudio(false)
+    committedTranscriptRef.current = ''
+    sessionTranscriptRef.current = ''
     speechTranscriptRef.current = ''
+    setTranscriptionStatus('')
     setLiveTranscript('')
     setState('IDLE')
     setRecordingSeconds(0)
@@ -427,6 +609,8 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
 
   // Update edited transcript locally (resets OFF_TOPIC state back to REVIEW so user can click Remplir again)
   const updateTranscript = useCallback((nextTranscript: string) => {
+    committedTranscriptRef.current = nextTranscript
+    sessionTranscriptRef.current = ''
     speechTranscriptRef.current = nextTranscript
     setLiveTranscript(nextTranscript)
     setExtractedData((prev) => (prev ? { ...prev, rawTranscript: nextTranscript } : prev))
@@ -439,12 +623,16 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
     setExtractedData(null)
     setError(null)
     setLiveTranscript('')
+    committedTranscriptRef.current = ''
+    sessionTranscriptRef.current = ''
     speechTranscriptRef.current = ''
     setState('IDLE')
   }, [cancelRecording])
 
   useEffect(() => {
     return () => {
+      transcriptionRunIdRef.current += 1
+      isRecordingActiveRef.current = false
       cleanupMediaResources()
     }
   }, [cleanupMediaResources])
@@ -452,10 +640,12 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
   return {
     state,
     isRecording: state === 'RECORDING',
+    isTranscribing: state === 'TRANSCRIBING',
     isReviewing: state === 'REVIEW',
     isProcessing: state === 'PROCESSING',
     isOffTopic: state === 'OFF_TOPIC',
     hasRecordedAudio,
+    transcriptionStatus,
     recordingSeconds,
     audioLevel,
     extractedData,

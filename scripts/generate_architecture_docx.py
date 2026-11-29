@@ -562,6 +562,13 @@ CHANGELOG_ENTRIES = [
         "modules": "backend:consultation, frontend:hooks, frontend:consultation",
         "migrations": "N/A (Clinical AI Safety, Off-Topic Filtering, Editable Dictation & Vitals Cluster Fix)",
         "summary": "Eliminated clinical hallucination and mock-data leakage in FrenchMedicalVoiceScribeServiceImpl: rejected placeholder API keys (sk-placeholder*), blocked fabricated offline 'oropharynx' consultation fallback when running under prod profile, added strict isMedicalDictation off-topic filtering in the LLM system prompt and deterministic extractor, and removed synthetic default '12/8' bloodPressure and 'Consultation clinique' diagnosis fallbacks when unmentioned. Updated frontend use-voice-scribe.ts with a true 2-step state machine (Step 1 Terminer -> REVIEW showing raw spoken text immediately with SpeechRecognition flush and zero premature off-topic check; Step 2 Remplir -> PROCESSING -> COMPLETED form fill or OFF_TOPIC warning), upgraded VoiceScribeBar.tsx with a real-time Radix Dialog dictation modal (live transcript, waveform, Éditer, Copier, 1. Terminer, and 2. Remplir), and refactored ConsultationWorkspace/index.tsx vitals instrument cluster and Speed Engine tab bar. Expanded FrenchMedicalVoiceScribeServiceTest with 3 zero-hallucination tests."
+    },
+    {
+        "phase": "Phase 31: Multi-Tier Step 1 Audio Transcription Fallback (/voice-scribe/transcribe & Local Whisper)",
+        "date": "November 2026",
+        "modules": "backend:consultation, frontend:hooks, frontend:lib, frontend:workers",
+        "migrations": "N/A (Cross-Browser Step 1 Speech-to-Text Reliability)",
+        "summary": "Eliminated dead-end 'reconnaissance vocale temps réel indisponible' states when Web Speech API is unavailable or blocked: upgraded use-voice-scribe.ts to preserve committed/interim transcripts across auto-restarts with a 1500ms stop flush, added browser-side 16kHz mono PCM WAV conversion (audio-wav.ts), implemented dedicated Step 1 raw transcription endpoint POST /api/v1/consultations/voice-scribe/transcribe (@PreAuthorize hasRole DOCTOR) in ConsultationController and FrenchMedicalVoiceScribeServiceImpl (Whisper + multimodal input_audio verbatim transcription without premature off-topic rejection), and added an isolated dynamic Web Worker fallback (whisper.worker.ts + local-whisper.ts running Xenova/whisper-tiny via Transformers.js) plus always-available Éditer support in VoiceScribeBar.tsx. Expanded FrenchMedicalVoiceScribeServiceTest with raw audio transcription verification."
     }
 ]
 

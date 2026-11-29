@@ -202,4 +202,20 @@ class FrenchMedicalVoiceScribeServiceTest {
         assertThat(extract.bloodPressure()).isNull();
         assertThat(extract.diagnosis()).isEmpty();
     }
+
+    @Test
+    @DisplayName("Should return blank string on transcribeFrenchAudio when no remote API key is configured")
+    void shouldReturnBlankTranscriptWhenRemoteApiKeyMissing() {
+        MockMultipartFile audioFile = new MockMultipartFile(
+                "audio",
+                "dictee_medicale.wav",
+                "audio/wav",
+                new byte[2048]
+        );
+
+        String transcript = scribeService.transcribeFrenchAudio(audioFile);
+
+        assertThat(transcript).isEmpty();
+        verify(aiScribeLogRepository, never()).save(any());
+    }
 }

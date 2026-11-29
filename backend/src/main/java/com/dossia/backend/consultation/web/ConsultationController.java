@@ -130,6 +130,22 @@ public class ConsultationController {
 
     // ── French Medical Voice-to-Form Scribe (Dictée Vocale Clinique) ──
 
+    @PostMapping(value = "/voice-scribe/transcribe", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize("hasRole('DOCTOR')")
+    public ResponseEntity<java.util.Map<String, String>> transcribeFrenchAudio(
+            @RequestParam("audio") MultipartFile audio
+    ) {
+        if (audio == null || audio.isEmpty()) {
+            throw new IllegalArgumentException("Le fichier audio de la dictée vocale est requis.");
+        }
+        if (audio.getSize() > 5 * 1024 * 1024) {
+            throw new IllegalArgumentException("La taille du fichier audio ne doit pas dépasser 5 Mo (Reçu: " + (audio.getSize() / 1024) + " Ko).");
+        }
+
+        String transcript = frenchMedicalVoiceScribeService.transcribeFrenchAudio(audio);
+        return ResponseEntity.ok(java.util.Map.of("transcript", transcript != null ? transcript : ""));
+    }
+
     @PostMapping(value = "/voice-scribe/fr", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @PreAuthorize("hasRole('DOCTOR')")
     public ResponseEntity<VoiceConsultationExtractDto> processFrenchVoiceScribe(

@@ -155,29 +155,63 @@ public class FrenchMedicalVoiceScribeServiceImpl implements FrenchMedicalVoiceSc
         return finalExtract;
     }
 
+    @Override
+    public String transcribeFrenchAudio(MultipartFile audio) {
+        if (audio == null || audio.isEmpty() || !hasValidApiKey()) {
+            return "";
+        }
+
+        RestClient restClient = buildAiRestClient();
+        String cleanBaseUrl = resolveCleanBaseUrl();
+
+        try {
+            String whisperText = callWhisperTranscription(audio, cleanBaseUrl, restClient);
+            if (whisperText != null && !whisperText.isBlank()) {
+                return whisperText.trim();
+            }
+        } catch (Exception ex) {
+            log.info("Remote Whisper endpoint unavailable ({}); attempting audio-capable chat model.", ex.getMessage());
+        }
+
+        try {
+            String multimodalText = callMultimodalAudioTranscription(audio, cleanBaseUrl, restClient);
+            if (multimodalText != null && !multimodalText.isBlank()) {
+                return multimodalText.trim();
+            }
+        } catch (Exception ex) {
+            log.warn("Remote multimodal audio transcription failed cleanly: {}", ex.getMessage());
+        }
+
+        return "";
+    }
+
+    private RestClient buildAiRestClient() {
+        org.springframework.http.client.SimpleClientHttpRequestFactory requestFactory = new org.springframework.http.client.SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(java.time.Duration.ofSeconds(10));
+        requestFactory.setReadTimeout(java.time.Duration.ofSeconds(55));
+        return RestClient.builder().requestFactory(requestFactory).build();
+    }
+
+    private String resolveCleanBaseUrl() {
+        return (baseUrl != null && !baseUrl.isBlank())
+                ? (baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl)
+                : "https://radoxai.com/v1";
+    }
+
     /**
      * Calls speech-to-text (Whisper-compatible) if needed, followed by structured JSON extraction via AI provider.
      */
     private VoiceConsultationExtractDto callRemoteAiScribe(MultipartFile audio, String clientTranscript) throws Exception {
-        org.springframework.http.client.SimpleClientHttpRequestFactory requestFactory = new org.springframework.http.client.SimpleClientHttpRequestFactory();
-        requestFactory.setConnectTimeout(java.time.Duration.ofSeconds(10));
-        requestFactory.setReadTimeout(java.time.Duration.ofSeconds(55));
-        RestClient restClient = RestClient.builder().requestFactory(requestFactory).build();
-        String cleanBaseUrl = (baseUrl != null && !baseUrl.isBlank())
-                ? (baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl)
-                : "https://radoxai.com/v1";
+        RestClient restClient = buildAiRestClient();
+        String cleanBaseUrl = resolveCleanBaseUrl();
 
         String transcript = (clientTranscript != null && !clientTranscript.isBlank())
                 ? clientTranscript.trim()
                 : "";
 
-        // If client-side speech-to-text was not provided, attempt Whisper endpoint
+        // If client-side speech-to-text was not provided, attempt remote audio transcription
         if (transcript.isBlank() && audio != null && !audio.isEmpty()) {
-            try {
-                transcript = callWhisperTranscription(audio, cleanBaseUrl, restClient);
-            } catch (Exception ex) {
-                log.warn("Speech-to-text endpoint failed or not supported by provider: {}", ex.getMessage());
-            }
+            transcript = transcribeFrenchAudio(audio);
         }
 
         if (transcript.isBlank()) {
@@ -305,6 +339,72 @@ public class FrenchMedicalVoiceScribeServiceImpl implements FrenchMedicalVoiceSc
         return whisperResponse != null && whisperResponse.get("text") != null
                 ? whisperResponse.get("text").toString()
                 : "";
+    }
+
+    private String callMultimodalAudioTranscription(MultipartFile audio, String cleanBaseUrl, RestClient restClient) throws Exception {
+        byte[] bytes = audio.getBytes();
+        if (bytes.length == 0) {
+            return "";
+        }
+
+        String filename = audio.getOriginalFilename() != null ? audio.getOriginalFilename().toLowerCase() : "";
+        String contentType = audio.getContentType() != null ? audio.getContentType().toLowerCase() : "";
+        String format = (filename.endsWith(".wav") || contentType.contains("wav")) ? "wav"
+                : (filename.endsWith(".mp3") || contentType.contains("mpeg")) ? "mp3"
+                : "webm";
+
+        String base64Audio = Base64.getEncoder().encodeToString(bytes);
+        List<String> audioModels = List.of("gemini-3.7-flash", "gemini-3.6-flash", "gpt-4o-audio-preview");
+
+        for (String modelName : audioModels) {
+            try {
+                Map<String, Object> requestBody = Map.of(
+                        "model", modelName,
+                        "messages", List.of(
+                                Map.of(
+                                        "role", "user",
+                                        "content", List.of(
+                                                Map.of(
+                                                        "type", "text",
+                                                        "text", "Transcris exactement mot pour mot ce qui est dit dans cet audio (français ou anglais). Retourne UNIQUEMENT la transcription brute sans commentaire ni guillemets, même si le propos est court ou non médical (ex: 'hello'). Si l'audio est silencieux ou incompréhensible, retourne une chaîne vide."
+                                                ),
+                                                Map.of(
+                                                        "type", "input_audio",
+                                                        "input_audio", Map.of("data", base64Audio, "format", format)
+                                                )
+                                        )
+                                )
+                        ),
+                        "temperature", 0.0
+                );
+
+                byte[] responseBytes = restClient.post()
+                        .uri(cleanBaseUrl + "/chat/completions")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
+                        .header(HttpHeaders.ACCEPT, "application/json, text/plain, */*")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(requestBody)
+                        .retrieve()
+                        .body(byte[].class);
+
+                if (responseBytes != null && responseBytes.length > 0) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> parsed = objectMapper.readValue(
+                            new String(responseBytes, java.nio.charset.StandardCharsets.UTF_8),
+                            Map.class
+                    );
+                    String text = extractChatContent(parsed);
+                    if (text != null && !text.equals("{}") && !text.isBlank()) {
+                        return text.trim();
+                    }
+                }
+            } catch (Exception ex) {
+                if (isHostUnreachable(ex)) {
+                    break;
+                }
+            }
+        }
+        return "";
     }
 
     @SuppressWarnings("unchecked")

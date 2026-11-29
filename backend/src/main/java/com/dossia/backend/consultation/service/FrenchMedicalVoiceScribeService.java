@@ -9,6 +9,8 @@ public interface FrenchMedicalVoiceScribeService {
 
     VoiceConsultationExtractDto processFrenchMedicalVoice(MultipartFile audio, String clientTranscript, UUID clinicId, UUID consultationId);
 
+    String transcribeFrenchAudio(MultipartFile audio);
+
     default VoiceConsultationExtractDto processFrenchMedicalVoice(MultipartFile audio, UUID clinicId, UUID consultationId) {
         return processFrenchMedicalVoice(audio, null, clinicId, consultationId);
     }
