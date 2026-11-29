@@ -559,9 +559,9 @@ CHANGELOG_ENTRIES = [
     {
         "phase": "Phase 30: Voice Scribe Zero-Hallucination & Off-Topic Guard",
         "date": "November 2026",
-        "modules": "backend:consultation, frontend:hooks",
-        "migrations": "N/A (Clinical AI Safety & Off-Topic Filtering)",
-        "summary": "Eliminated clinical hallucination and mock-data leakage in FrenchMedicalVoiceScribeServiceImpl: rejected placeholder API keys (sk-placeholder*), blocked fabricated offline 'oropharynx' consultation fallback when running under prod profile, added strict isMedicalDictation off-topic filtering in the LLM system prompt and deterministic extractor, and removed synthetic default '12/8' bloodPressure and 'Consultation clinique' diagnosis fallbacks when unmentioned. Updated frontend use-voice-scribe.ts to detect empty extracts and alert the clinician without modifying or highlighting the consultation form. Expanded FrenchMedicalVoiceScribeServiceTest with 3 zero-hallucination tests."
+        "modules": "backend:consultation, frontend:hooks, frontend:consultation",
+        "migrations": "N/A (Clinical AI Safety, Off-Topic Filtering, Editable Dictation & Vitals Cluster Fix)",
+        "summary": "Eliminated clinical hallucination and mock-data leakage in FrenchMedicalVoiceScribeServiceImpl: rejected placeholder API keys (sk-placeholder*), blocked fabricated offline 'oropharynx' consultation fallback when running under prod profile, added strict isMedicalDictation off-topic filtering in the LLM system prompt and deterministic extractor, and removed synthetic default '12/8' bloodPressure and 'Consultation clinique' diagnosis fallbacks when unmentioned. Updated frontend use-voice-scribe.ts to preserve raw transcripts without altering the form on empty extracts, upgraded VoiceScribeBar.tsx with inline Éditer, Enregistrer & Remplir, and Copier controls, and refactored ConsultationWorkspace/index.tsx vitals instrument cluster (two-line stacked cells, responsive 2/3/5-col grid, hidden number spinners) and Speed Engine tab bar (flex-wrap) to eliminate text overlap and right-edge clipping. Expanded FrenchMedicalVoiceScribeServiceTest with 3 zero-hallucination tests."
     }
 ]
 

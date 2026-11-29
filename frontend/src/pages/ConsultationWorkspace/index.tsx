@@ -475,6 +475,8 @@ export default function ConsultationWorkspace() {
           onStartRecording={voiceScribe.startRecording}
           onStopAndTranscribe={voiceScribe.stopAndTranscribe}
           onCancelRecording={voiceScribe.cancelRecording}
+          onUpdateTranscript={voiceScribe.updateTranscript}
+          onReprocessTranscript={voiceScribe.reprocessTranscript}
           onReset={voiceScribe.reset}
         />
 
@@ -500,120 +502,114 @@ export default function ConsultationWorkspace() {
                   <span className="text-[9px] font-mono text-zinc-400">Hardware Feel</span>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-5 gap-2">
                   {/* Tension */}
                   <div
-                    className={`flex items-center justify-between rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 px-2.5 py-1 transition-all duration-200 focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/15 ${
+                    className={`flex flex-col justify-between gap-0.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 px-2.5 py-1.5 min-w-0 transition-all duration-200 focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/15 ${
                       highlightFields ? 'ring-2 ring-emerald-500/70 bg-emerald-500/5' : ''
                     }`}
                   >
-                    <div className="flex items-center gap-1 min-w-0">
-                      <span className="text-[10px] font-mono font-bold text-zinc-500 uppercase">TA</span>
+                    <div className="flex items-center justify-between gap-1 min-w-0">
+                      <span className="text-[10px] font-mono font-bold text-zinc-500 uppercase truncate">TA</span>
+                      <span className="text-[9px] font-mono text-zinc-400 select-none shrink-0">mmHg</span>
                     </div>
-                    <div className="flex items-center gap-0.5">
-                      <input
-                        {...register('bloodPressure', {
-                          pattern: {
-                            value: /^$|^\d{1,3}\/\d{1,3}$/,
-                            message: 'Ex: 12/8',
-                          },
-                        })}
-                        placeholder="12/8"
-                        className="w-12 h-6 text-xs font-mono font-semibold tabular-nums text-right bg-transparent text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
-                      />
-                      <span className="text-[9px] font-mono text-zinc-400 select-none">mmHg</span>
-                    </div>
+                    <input
+                      {...register('bloodPressure', {
+                        pattern: {
+                          value: /^$|^\d{1,3}\/\d{1,3}$/,
+                          message: 'Ex: 12/8',
+                        },
+                      })}
+                      placeholder="12/8"
+                      className="w-full h-6 text-xs font-mono font-semibold tabular-nums bg-transparent text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
+                    />
                   </div>
 
                   {/* Poids */}
                   <div
-                    className={`flex items-center justify-between rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 px-2.5 py-1 transition-all duration-200 focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/15 ${
+                    className={`flex flex-col justify-between gap-0.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 px-2.5 py-1.5 min-w-0 transition-all duration-200 focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/15 ${
                       highlightFields ? 'ring-2 ring-emerald-500/70 bg-emerald-500/5' : ''
                     }`}
                   >
-                    <div className="flex items-center gap-1 min-w-0">
-                      <Scale className="w-3 h-3 text-zinc-400" />
-                      <span className="text-[10px] font-mono font-bold text-zinc-500 uppercase">Poids</span>
+                    <div className="flex items-center justify-between gap-1 min-w-0">
+                      <span className="text-[10px] font-mono font-bold text-zinc-500 uppercase flex items-center gap-1 truncate">
+                        <Scale className="w-3 h-3 text-zinc-400 shrink-0" />
+                        Poids
+                      </span>
+                      <span className="text-[9px] font-mono text-zinc-400 select-none shrink-0">kg</span>
                     </div>
-                    <div className="flex items-center gap-0.5">
-                      <input
-                        type="number"
-                        step="0.1"
-                        {...register('weightKg', {
-                          min: { value: 0.5, message: '> 0.5 kg' },
-                          max: { value: 400, message: '< 400 kg' },
-                        })}
-                        placeholder="70"
-                        className="w-11 h-6 text-xs font-mono font-semibold tabular-nums text-right bg-transparent text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
-                      />
-                      <span className="text-[9px] font-mono text-zinc-400 select-none">kg</span>
-                    </div>
+                    <input
+                      type="number"
+                      step="0.1"
+                      {...register('weightKg', {
+                        min: { value: 0.5, message: '> 0.5 kg' },
+                        max: { value: 400, message: '< 400 kg' },
+                      })}
+                      placeholder="70"
+                      className="w-full h-6 text-xs font-mono font-semibold tabular-nums bg-transparent text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    />
                   </div>
 
                   {/* FC / Pouls */}
                   <div
-                    className={`flex items-center justify-between rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 px-2.5 py-1 transition-all duration-200 focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/15 ${
+                    className={`flex flex-col justify-between gap-0.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 px-2.5 py-1.5 min-w-0 transition-all duration-200 focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/15 ${
                       highlightFields ? 'ring-2 ring-emerald-500/70 bg-emerald-500/5' : ''
                     }`}
                   >
-                    <div className="flex items-center gap-1 min-w-0">
-                      <Heart className="w-3 h-3 text-rose-500" />
-                      <span className="text-[10px] font-mono font-bold text-zinc-500 uppercase">FC</span>
+                    <div className="flex items-center justify-between gap-1 min-w-0">
+                      <span className="text-[10px] font-mono font-bold text-zinc-500 uppercase flex items-center gap-1 truncate">
+                        <Heart className="w-3 h-3 text-rose-500 shrink-0" />
+                        FC
+                      </span>
+                      <span className="text-[9px] font-mono text-zinc-400 select-none shrink-0">bpm</span>
                     </div>
-                    <div className="flex items-center gap-0.5">
-                      <input
-                        type="number"
-                        {...register('heartRateBpm', {
-                          min: { value: 30, message: 'Min 30' },
-                          max: { value: 250, message: 'Max 250' },
-                        })}
-                        placeholder="72"
-                        className="w-9 h-6 text-xs font-mono font-semibold tabular-nums text-right bg-transparent text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
-                      />
-                      <span className="text-[9px] font-mono text-zinc-400 select-none">bpm</span>
-                    </div>
+                    <input
+                      type="number"
+                      {...register('heartRateBpm', {
+                        min: { value: 30, message: 'Min 30' },
+                        max: { value: 250, message: 'Max 250' },
+                      })}
+                      placeholder="72"
+                      className="w-full h-6 text-xs font-mono font-semibold tabular-nums bg-transparent text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    />
                   </div>
 
                   {/* Température */}
                   <div
-                    className={`flex items-center justify-between rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 px-2.5 py-1 transition-all duration-200 focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/15 ${
+                    className={`flex flex-col justify-between gap-0.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 px-2.5 py-1.5 min-w-0 transition-all duration-200 focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/15 ${
                       highlightFields ? 'ring-2 ring-emerald-500/70 bg-emerald-500/5' : ''
                     }`}
                   >
-                    <div className="flex items-center gap-1 min-w-0">
-                      <span className="text-[10px] font-mono font-bold text-zinc-500 uppercase">Temp</span>
+                    <div className="flex items-center justify-between gap-1 min-w-0">
+                      <span className="text-[10px] font-mono font-bold text-zinc-500 uppercase truncate">Temp</span>
+                      <span className="text-[9px] font-mono text-zinc-400 select-none shrink-0">°C</span>
                     </div>
-                    <div className="flex items-center gap-0.5">
-                      <input
-                        type="number"
-                        step="0.1"
-                        {...register('temperature')}
-                        placeholder="37.0"
-                        className="w-10 h-6 text-xs font-mono font-semibold tabular-nums text-right bg-transparent text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
-                      />
-                      <span className="text-[9px] font-mono text-zinc-400 select-none">°C</span>
-                    </div>
+                    <input
+                      type="number"
+                      step="0.1"
+                      {...register('temperature')}
+                      placeholder="37.0"
+                      className="w-full h-6 text-xs font-mono font-semibold tabular-nums bg-transparent text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    />
                   </div>
 
                   {/* Glycémie */}
                   <div
-                    className={`col-span-2 sm:col-span-1 flex items-center justify-between rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 px-2.5 py-1 transition-all duration-200 focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/15 ${
+                    className={`col-span-2 sm:col-span-1 flex flex-col justify-between gap-0.5 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/50 px-2.5 py-1.5 min-w-0 transition-all duration-200 focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-600/15 ${
                       highlightFields ? 'ring-2 ring-emerald-500/70 bg-emerald-500/5' : ''
                     }`}
                   >
-                    <div className="flex items-center gap-1 min-w-0">
-                      <span className="text-[10px] font-mono font-bold text-zinc-500 uppercase">Glyc</span>
+                    <div className="flex items-center justify-between gap-1 min-w-0">
+                      <span className="text-[10px] font-mono font-bold text-zinc-500 uppercase truncate">Glyc</span>
+                      <span className="text-[9px] font-mono text-zinc-400 select-none shrink-0">g/L</span>
                     </div>
-                    <div className="flex items-center gap-0.5">
-                      <input
-                        type="number"
-                        step="0.01"
-                        {...register('glycemia')}
-                        placeholder="0.95"
-                        className="w-10 h-6 text-xs font-mono font-semibold tabular-nums text-right bg-transparent text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
-                      />
-                      <span className="text-[9px] font-mono text-zinc-400 select-none">g/L</span>
-                    </div>
+                    <input
+                      type="number"
+                      step="0.01"
+                      {...register('glycemia')}
+                      placeholder="0.95"
+                      className="w-full h-6 text-xs font-mono font-semibold tabular-nums bg-transparent text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    />
                   </div>
                 </div>
 
@@ -679,8 +675,8 @@ export default function ConsultationWorkspace() {
           {/* ── Right Column: 3-Tab Speed Engine (7 cols) ── */}
           <div className="lg:col-span-7 overflow-y-auto p-4 space-y-3.5 bg-slate-50/50 dark:bg-zinc-900/20 pb-24">
             {/* ── Speed Engine Main Tab Navigation ── */}
-            <div className="flex items-center justify-between pb-2 border-b border-zinc-200 dark:border-zinc-800">
-              <div className="flex items-center gap-1.5 p-1 bg-zinc-200/70 dark:bg-zinc-800/60 rounded-lg">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-zinc-200 dark:border-zinc-800">
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-zinc-200/70 dark:bg-zinc-800/60 rounded-lg">
                 <button
                   type="button"
                   onClick={() => setActiveTab('ORDONNANCE')}

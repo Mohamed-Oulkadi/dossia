@@ -1,7 +1,7 @@
 /**
  * VoiceScribeBar — Medical Voice-to-Form Dictation Bar (`Dictée Vocale Clinique`)
  * High-density clinical control bar with Web Audio live waveform, elapsed timer,
- * Alt+R global keyboard shortcut, and raw transcript inspection drawer.
+ * Alt+R global keyboard shortcut, and visible editable/copyable transcript drawer.
  * Strict CNDP Loi 09-08 compliance (Zero-PII audio streaming).
  */
 import { useEffect, useState } from 'react'
@@ -14,6 +14,7 @@ import {
   FileText,
   Copy,
   Check,
+  Pencil,
   ChevronDown,
   ChevronUp,
 } from 'lucide-react'
@@ -33,6 +34,8 @@ interface VoiceScribeBarProps {
   onStartRecording: () => void
   onStopAndTranscribe: () => void
   onCancelRecording: () => void
+  onUpdateTranscript?: (text: string) => void
+  onReprocessTranscript?: (text: string) => void
   onReset: () => void
 }
 
@@ -43,14 +46,39 @@ export function VoiceScribeBar({
   recordingSeconds,
   audioLevel,
   extractedData,
-  liveTranscript,
+  liveTranscript = '',
   onStartRecording,
   onStopAndTranscribe,
   onCancelRecording,
+  onUpdateTranscript,
+  onReprocessTranscript,
   onReset,
 }: VoiceScribeBarProps) {
+  const activeTranscript = (isRecording ? liveTranscript : (extractedData?.rawTranscript || liveTranscript || '')).trim()
+
   const [isTranscriptOpen, setIsTranscriptOpen] = useState(false)
+  const [isEditing, setIsEditing] = useState(false)
+  const [draftTranscript, setDraftTranscript] = useState('')
   const [hasCopiedTranscript, setHasCopiedTranscript] = useState(false)
+
+  // Auto-open the dictation drawer whenever new dictation text arrives or recording starts with text
+  useEffect(() => {
+    if (isRecording && liveTranscript.trim().length > 0) {
+      setIsTranscriptOpen(true)
+      setIsEditing(false)
+    }
+  }, [isRecording, liveTranscript])
+
+  useEffect(() => {
+    if (!isRecording && !isProcessing && activeTranscript.length > 0) {
+      setDraftTranscript(activeTranscript)
+      setIsTranscriptOpen(true)
+    } else if (!isRecording && !isProcessing && activeTranscript.length === 0) {
+      setDraftTranscript('')
+      setIsEditing(false)
+      setIsTranscriptOpen(false)
+    }
+  }, [activeTranscript, isRecording, isProcessing])
 
   // Alt + R Keyboard shortcut
   useEffect(() => {
@@ -69,22 +97,64 @@ export function VoiceScribeBar({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [isRecording, isProcessing, onStartRecording, onStopAndTranscribe])
 
-  // Format seconds to mm:ss
   const formatTimer = (seconds: number) => {
     const mins = Math.floor(seconds / 60)
     const secs = seconds % 60
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`
   }
 
-  // Copy transcript to clipboard
-  const handleCopyTranscript = () => {
-    if (extractedData?.rawTranscript) {
-      navigator.clipboard.writeText(extractedData.rawTranscript)
+  const handleCopyTranscript = async () => {
+    const textToCopy = (isEditing ? draftTranscript : activeTranscript).trim()
+    if (!textToCopy) return
+
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(textToCopy)
+      } else {
+        const textarea = document.createElement('textarea')
+        textarea.value = textToCopy
+        textarea.style.position = 'fixed'
+        textarea.style.opacity = '0'
+        document.body.appendChild(textarea)
+        textarea.select()
+        document.execCommand('copy')
+        document.body.removeChild(textarea)
+      }
       setHasCopiedTranscript(true)
-      toast.success('Transcription copiée dans le presse-papier')
+      toast.success('Dictée copiée dans le presse-papier')
       setTimeout(() => setHasCopiedTranscript(false), 2000)
+    } catch {
+      toast.error('Impossible de copier le texte')
     }
   }
+
+  const handleStartEditing = () => {
+    setDraftTranscript(activeTranscript)
+    setIsEditing(true)
+    setIsTranscriptOpen(true)
+  }
+
+  const handleSaveEdit = () => {
+    const cleaned = draftTranscript.trim()
+    onUpdateTranscript?.(cleaned)
+    setIsEditing(false)
+    toast.success('Dictée modifiée')
+  }
+
+  const handleCancelEdit = () => {
+    setDraftTranscript(activeTranscript)
+    setIsEditing(false)
+  }
+
+  const handleApplyEditedTranscript = () => {
+    const cleaned = draftTranscript.trim()
+    if (!cleaned) return
+    onUpdateTranscript?.(cleaned)
+    setIsEditing(false)
+    onReprocessTranscript?.(cleaned)
+  }
+
+  const hasTranscript = activeTranscript.length > 0
 
   return (
     <div className="w-full bg-white dark:bg-zinc-950 border-b border-zinc-200 dark:border-zinc-800 transition-colors">
@@ -150,12 +220,6 @@ export function VoiceScribeBar({
                 })}
               </div>
 
-              {liveTranscript && (
-                <span className="hidden lg:inline-block max-w-[260px] truncate text-[11px] text-zinc-600 dark:text-zinc-300 italic bg-white/80 dark:bg-zinc-900/80 px-2 py-0.5 rounded border border-zinc-200/80 dark:border-zinc-800">
-                  « {liveTranscript} »
-                </span>
-              )}
-
               {/* Action: Terminer & Remplir */}
               <Button
                 type="button"
@@ -199,23 +263,25 @@ export function VoiceScribeBar({
         {/* ── Right: Extracted Transcript & Scribe Badges ── */}
         <div className="flex items-center gap-2">
           {extractedData && (
-            <>
-              <Badge
-                variant="outline"
-                className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/30"
-              >
-                Auto-rempli par IA ({extractedData.medications.length} Rx)
-              </Badge>
+            <Badge
+              variant="outline"
+              className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/30"
+            >
+              Auto-rempli par IA ({extractedData.medications.length} Rx)
+            </Badge>
+          )}
 
+          {hasTranscript && (
+            <>
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
                 onClick={() => setIsTranscriptOpen((prev) => !prev)}
-                className="h-7 px-2 gap-1 text-[11px] text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 border border-zinc-200 dark:border-zinc-800"
+                className="h-7 px-2 gap-1 text-[11px] text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 border border-zinc-200 dark:border-zinc-800 cursor-pointer"
               >
                 <FileText className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                <span>Transcription brute</span>
+                <span>Dictée vocale</span>
                 {isTranscriptOpen ? (
                   <ChevronUp className="w-3 h-3 ml-0.5" />
                 ) : (
@@ -223,16 +289,18 @@ export function VoiceScribeBar({
                 )}
               </Button>
 
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={onReset}
-                className="h-7 px-2 text-[11px] text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
-                title="Réinitialiser l'état de la dictée"
-              >
-                <MicOff className="w-3 h-3" />
-              </Button>
+              {!isRecording && !isProcessing && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={onReset}
+                  className="h-7 px-2 text-[11px] text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 cursor-pointer"
+                  title="Réinitialiser la dictée"
+                >
+                  <MicOff className="w-3 h-3" />
+                </Button>
+              )}
             </>
           )}
 
@@ -242,37 +310,118 @@ export function VoiceScribeBar({
         </div>
       </div>
 
-      {/* ── Collapsible Raw Transcript Drawer / Popover ── */}
-      {isTranscriptOpen && extractedData?.rawTranscript && (
-        <div className="px-4 py-2.5 bg-slate-50 dark:bg-zinc-900/60 border-t border-zinc-200 dark:border-zinc-800 text-xs text-zinc-800 dark:text-zinc-200 animate-in slide-in-from-top-1 duration-150">
-          <div className="flex items-center justify-between mb-1.5">
+      {/* ── Visible Dictation Transcript Drawer (Live + Editable + Copyable) ── */}
+      {isTranscriptOpen && hasTranscript && (
+        <div className="px-4 py-2.5 bg-slate-50 dark:bg-zinc-900/60 border-t border-zinc-200 dark:border-zinc-800 text-xs text-zinc-800 dark:text-zinc-200">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
             <span className="font-semibold text-[11px] uppercase tracking-wider text-zinc-500 font-mono flex items-center gap-1.5">
               <FileText className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              Texte de la Dictée Vocale Reconnu :
+              {isRecording ? 'Dictée Vocale en Direct :' : 'Texte de la Dictée Vocale :'}
             </span>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={handleCopyTranscript}
-              className="h-6 px-2 text-[10px] gap-1 text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 cursor-pointer"
-            >
-              {hasCopiedTranscript ? (
-                <>
-                  <Check className="w-3 h-3 text-emerald-600" />
-                  <span>Copié</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3 h-3" />
-                  <span>Copier le texte</span>
-                </>
-              )}
-            </Button>
+
+            {!isRecording && !isProcessing && (
+              <div className="flex items-center gap-1.5">
+                {!isEditing ? (
+                  <>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={handleStartEditing}
+                      className="h-6 px-2 text-[11px] gap-1 text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-zinc-100 border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 cursor-pointer"
+                    >
+                      <Pencil className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                      <span>Éditer</span>
+                    </Button>
+
+                    {onReprocessTranscript && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => onReprocessTranscript(activeTranscript)}
+                        className="h-6 px-2 text-[11px] gap-1 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 border border-emerald-300/70 dark:border-emerald-800 bg-white dark:bg-zinc-950 cursor-pointer"
+                        title="Ré-analyser le texte pour remplir le formulaire"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>Remplir</span>
+                      </Button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={handleSaveEdit}
+                      className="h-6 px-2 text-[11px] gap-1 bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 cursor-pointer"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>Enregistrer</span>
+                    </Button>
+
+                    {onReprocessTranscript && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={handleApplyEditedTranscript}
+                        className="h-6 px-2 text-[11px] gap-1 bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>Enregistrer &amp; Remplir</span>
+                      </Button>
+                    )}
+
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={handleCancelEdit}
+                      className="h-6 px-2 text-[11px] gap-1 text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                      <span>Annuler</span>
+                    </Button>
+                  </>
+                )}
+
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={handleCopyTranscript}
+                  className="h-6 px-2 text-[11px] gap-1 text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-zinc-100 border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 cursor-pointer"
+                >
+                  {hasCopiedTranscript ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-600" />
+                      <span>Copié</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      <span>Copier</span>
+                    </>
+                  )}
+                </Button>
+              </div>
+            )}
           </div>
-          <p className="p-2.5 rounded bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 font-mono text-[11px] leading-relaxed select-text whitespace-pre-wrap">
-            {extractedData.rawTranscript}
-          </p>
+
+          {isEditing && !isRecording ? (
+            <textarea
+              value={draftTranscript}
+              onChange={(e) => setDraftTranscript(e.target.value)}
+              rows={3}
+              className="w-full p-2.5 rounded bg-white dark:bg-zinc-950 border border-emerald-500/60 focus:outline-none focus:ring-1 focus:ring-emerald-500 font-mono text-[11px] leading-relaxed text-zinc-900 dark:text-zinc-100 resize-y"
+              placeholder="Modifiez le texte de la dictée vocale..."
+              autoFocus
+            />
+          ) : (
+            <p className="p-2.5 rounded bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 font-mono text-[11px] leading-relaxed select-text whitespace-pre-wrap">
+              {activeTranscript}
+            </p>
+          )}
         </div>
       )}
     </div>

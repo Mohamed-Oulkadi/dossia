@@ -53,11 +53,13 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
   const scribeMutation = useMutation<
     VoiceConsultationExtract,
     Error,
-    { audioBlob: Blob; transcript?: string; consultationId?: string }
+    { audioBlob?: Blob; transcript?: string; consultationId?: string }
   >({
     mutationFn: async ({ audioBlob, transcript, consultationId }) => {
       const formData = new FormData()
-      formData.append('audio', audioBlob, 'dictee_medicale.webm')
+      if (audioBlob && audioBlob.size > 0) {
+        formData.append('audio', audioBlob, 'dictee_medicale.webm')
+      }
       if (transcript && transcript.trim() !== '') {
         formData.append('transcript', transcript.trim())
       }
@@ -85,6 +87,10 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
       return response.data
     },
     onSuccess: (data) => {
+      if (data.rawTranscript?.trim()) {
+        setLiveTranscript(data.rawTranscript.trim())
+      }
+
       const hasClinicalContent = Boolean(
         data.motif?.trim() ||
         data.clinicalNotes?.trim() ||
@@ -192,6 +198,7 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
       audioChunksRef.current = []
       speechTranscriptRef.current = ''
       setLiveTranscript('')
+      setExtractedData(null)
       setRecordingSeconds(0)
       setError(null)
 
@@ -346,15 +353,54 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
     }
     cleanupMediaResources()
     audioChunksRef.current = []
+    speechTranscriptRef.current = ''
+    setLiveTranscript('')
     setState('IDLE')
     setRecordingSeconds(0)
   }, [cleanupMediaResources])
+
+  // Update edited transcript locally
+  const updateTranscript = useCallback((nextTranscript: string) => {
+    speechTranscriptRef.current = nextTranscript
+    setLiveTranscript(nextTranscript)
+    setExtractedData((prev) => (prev ? { ...prev, rawTranscript: nextTranscript } : prev))
+  }, [])
+
+  // Re-run medical extraction from an edited transcript
+  const reprocessTranscript = useCallback(
+    (editedTranscript: string, consultationIdArg?: string | unknown) => {
+      const clean = editedTranscript.trim()
+      if (!clean) {
+        toast.warning('Transcription vide', {
+          description: 'Saisissez ou dictez du texte avant de relancer l’extraction.',
+        })
+        return
+      }
+      const safeConsultationId =
+        typeof consultationIdArg === 'string' &&
+        consultationIdArg !== '[object Object]' &&
+        consultationIdArg.trim() !== ''
+          ? consultationIdArg.trim()
+          : undefined
+
+      speechTranscriptRef.current = clean
+      setLiveTranscript(clean)
+      setState('PROCESSING')
+      scribeMutation.mutate({
+        transcript: clean,
+        consultationId: safeConsultationId,
+      })
+    },
+    [scribeMutation]
+  )
 
   // Reset to initial
   const reset = useCallback(() => {
     cancelRecording()
     setExtractedData(null)
     setError(null)
+    setLiveTranscript('')
+    speechTranscriptRef.current = ''
     setState('IDLE')
   }, [cancelRecording])
 
@@ -377,6 +423,8 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
     startRecording,
     stopAndTranscribe,
     cancelRecording,
+    updateTranscript,
+    reprocessTranscript,
     reset,
   }
 }
