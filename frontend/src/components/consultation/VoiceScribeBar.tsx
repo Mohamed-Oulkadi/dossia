@@ -1,7 +1,7 @@
 /**
- * VoiceScribeBar — Medical Voice-to-Form Dictation Bar & Real-Time Modal (`Dictée Vocale Clinique`)
- * High-density clinical control bar with Web Audio live waveform, elapsed timer,
- * Alt+R global keyboard shortcut, and a real-time Radix Dialog modal with edit & copy actions.
+ * VoiceScribeBar — 2-Step Medical Voice Dictation Bar & Real-Time Modal
+ * Step 1: Terminer — stops mic, preserves full spoken text (even off-topic), validates medical relevance.
+ * Step 2: Remplir  — activated ONLY when valid clinical content is detected; populates the consultation form.
  * Strict CNDP Loi 09-08 compliance (Zero-PII audio streaming).
  */
 import { useCallback, useEffect, useState } from 'react'
@@ -16,6 +16,9 @@ import {
   Check,
   Pencil,
   Maximize2,
+  Square,
+  AlertTriangle,
+  CheckCircle2,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -31,15 +34,18 @@ import { toast } from 'sonner'
 import type { VoiceConsultationExtract, VoiceScribeState } from '@/hooks/use-voice-scribe'
 
 interface VoiceScribeBarProps {
-  state?: VoiceScribeState
+  state: VoiceScribeState
   isRecording: boolean
   isProcessing: boolean
+  isOffTopic: boolean
+  canFillForm: boolean
   recordingSeconds: number
   audioLevel: number
   extractedData: VoiceConsultationExtract | null
   liveTranscript?: string
   onStartRecording: () => void
-  onStopAndTranscribe: () => void
+  onStopRecording: () => void
+  onApplyToForm: () => boolean
   onCancelRecording: () => void
   onUpdateTranscript?: (text: string) => void
   onReprocessTranscript?: (text: string) => void
@@ -47,22 +53,25 @@ interface VoiceScribeBarProps {
 }
 
 export function VoiceScribeBar({
-  state: _state,
+  state,
   isRecording,
   isProcessing,
+  isOffTopic,
+  canFillForm,
   recordingSeconds,
   audioLevel,
   extractedData,
   liveTranscript = '',
   onStartRecording,
-  onStopAndTranscribe,
+  onStopRecording,
+  onApplyToForm,
   onCancelRecording,
   onUpdateTranscript,
   onReprocessTranscript,
   onReset,
 }: VoiceScribeBarProps) {
   const activeTranscript = (
-    isRecording ? liveTranscript : extractedData?.rawTranscript || liveTranscript || ''
+    isRecording ? liveTranscript : liveTranscript || extractedData?.rawTranscript || ''
   ).trim()
 
   const [isModalOpen, setIsModalOpen] = useState(false)
@@ -72,8 +81,11 @@ export function VoiceScribeBar({
 
   const speechRecognitionSupported =
     typeof window !== 'undefined' &&
-    Boolean((window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }).SpeechRecognition ||
-      (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition)
+    Boolean(
+      (window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown })
+        .SpeechRecognition ||
+        (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition
+    )
 
   const handleOpenAndStart = useCallback(() => {
     setIsEditing(false)
@@ -88,13 +100,21 @@ export function VoiceScribeBar({
     setIsModalOpen(false)
   }, [onCancelRecording])
 
+  const handleApplyAndClose = useCallback(() => {
+    const applied = onApplyToForm()
+    if (applied) {
+      setIsEditing(false)
+      setIsModalOpen(false)
+    }
+  }, [onApplyToForm])
+
   // Alt + R Keyboard shortcut
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && (e.key === 'r' || e.key === 'R')) {
         e.preventDefault()
         if (isRecording) {
-          onStopAndTranscribe()
+          onStopRecording()
         } else if (!isProcessing) {
           handleOpenAndStart()
         }
@@ -103,7 +123,7 @@ export function VoiceScribeBar({
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [isRecording, isProcessing, handleOpenAndStart, onStopAndTranscribe])
+  }, [isRecording, isProcessing, handleOpenAndStart, onStopRecording])
 
   const formatTimer = (seconds: number) => {
     const mins = Math.floor(seconds / 60)
@@ -141,24 +161,24 @@ export function VoiceScribeBar({
     setIsEditing(true)
   }
 
-  const handleSaveEdit = () => {
-    const cleaned = draftTranscript.trim()
-    onUpdateTranscript?.(cleaned)
-    setIsEditing(false)
-    toast.success('Dictée modifiée')
-  }
-
-  const handleCancelEdit = () => {
-    setDraftTranscript(activeTranscript)
-    setIsEditing(false)
-  }
-
-  const handleApplyEditedTranscript = () => {
+  const handleSaveAndVerifyEdit = () => {
     const cleaned = draftTranscript.trim()
     if (!cleaned) return
     onUpdateTranscript?.(cleaned)
     setIsEditing(false)
     onReprocessTranscript?.(cleaned)
+  }
+
+  const handleSaveOnlyEdit = () => {
+    const cleaned = draftTranscript.trim()
+    onUpdateTranscript?.(cleaned)
+    setIsEditing(false)
+    toast.success('Texte modifié — cliquez sur « Analyser » pour valider')
+  }
+
+  const handleCancelEdit = () => {
+    setDraftTranscript(activeTranscript)
+    setIsEditing(false)
   }
 
   const hasTranscript = activeTranscript.length > 0
@@ -168,7 +188,6 @@ export function VoiceScribeBar({
       <div className="px-4 py-2 flex flex-wrap items-center justify-between gap-3">
         {/* ── Left: Scribe Actions & Waveform ── */}
         <div className="flex flex-wrap items-center gap-3 min-w-0">
-          {/* IDLE / COMPLETED State */}
           {!isRecording && !isProcessing && (
             <div className="flex items-center gap-2.5">
               <Button
@@ -196,7 +215,6 @@ export function VoiceScribeBar({
             </div>
           )}
 
-          {/* RECORDING State (compact bar controls if modal is minimized) */}
           {isRecording && (
             <div className="flex flex-wrap items-center gap-2.5">
               <div className="flex items-center gap-2 px-2.5 py-1 rounded-md bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/50 text-rose-700 dark:text-rose-400">
@@ -234,17 +252,17 @@ export function VoiceScribeBar({
                 className="h-8 gap-1.5 text-xs border-zinc-300 dark:border-zinc-700 cursor-pointer"
               >
                 <Maximize2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>Afficher la dictée en direct</span>
+                <span>Afficher la dictée</span>
               </Button>
 
               <Button
                 type="button"
                 size="sm"
-                onClick={() => onStopAndTranscribe()}
-                className="h-8 gap-1.5 text-xs bg-emerald-600 hover:bg-emerald-500 text-white font-medium cursor-pointer shadow-2xs"
+                onClick={() => onStopRecording()}
+                className="h-8 gap-1.5 text-xs bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-medium cursor-pointer shadow-2xs"
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Terminer &amp; Remplir</span>
+                <Square className="w-3 h-3 fill-current" />
+                <span>1. Terminer</span>
               </Button>
 
               <Button
@@ -261,25 +279,42 @@ export function VoiceScribeBar({
             </div>
           )}
 
-          {/* PROCESSING State */}
           {isProcessing && (
             <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-md bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300">
               <Loader2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 animate-spin" />
               <span className="text-xs font-medium animate-pulse">
-                Structuration médicale française en cours (IA Clinique)…
+                Analyse de la dictée médicale en cours…
               </span>
             </div>
           )}
         </div>
 
-        {/* ── Right: Extracted Transcript & Scribe Badges ── */}
+        {/* ── Right: Status & Modal Trigger ── */}
         <div className="flex items-center gap-2">
-          {extractedData && (
+          {state === 'COMPLETED' && extractedData && (
             <Badge
               variant="outline"
               className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/30"
             >
-              Auto-rempli par IA ({extractedData.medications.length} Rx)
+              Auto-rempli ({extractedData.medications.length} Rx)
+            </Badge>
+          )}
+
+          {state === 'READY_TO_FILL' && (
+            <Badge
+              variant="outline"
+              className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/30"
+            >
+              Prêt à remplir
+            </Badge>
+          )}
+
+          {isOffTopic && (
+            <Badge
+              variant="outline"
+              className="text-[10px] font-mono text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-800 bg-amber-50/60 dark:bg-amber-950/30"
+            >
+              Hors sujet
             </Badge>
           )}
 
@@ -319,12 +354,11 @@ export function VoiceScribeBar({
         </div>
       </div>
 
-      {/* ── Real-Time Voice Dictation Modal ── */}
+      {/* ── Real-Time 2-Step Voice Dictation Modal ── */}
       <Dialog
         open={isModalOpen}
         onOpenChange={(open) => {
           if (!open && isRecording) {
-            // Keep recording active in the bar if minimized; user can cancel explicitly
             setIsModalOpen(false)
             return
           }
@@ -357,24 +391,33 @@ export function VoiceScribeBar({
                 {isProcessing && (
                   <Badge variant="outline" className="gap-1 text-[10px] font-mono text-zinc-600 dark:text-zinc-300">
                     <Loader2 className="w-3 h-3 animate-spin text-emerald-600" />
-                    Structuration IA…
+                    Vérification clinique…
                   </Badge>
                 )}
 
-                {!isRecording && !isProcessing && extractedData && (
+                {!isRecording && !isProcessing && canFillForm && (
                   <Badge
                     variant="outline"
-                    className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30"
+                    className="gap-1 text-[10px] font-mono text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30"
                   >
-                    Auto-rempli ({extractedData.medications.length} Rx)
+                    <CheckCircle2 className="w-3 h-3" />
+                    Dictée valide ({extractedData?.medications.length ?? 0} Rx)
+                  </Badge>
+                )}
+
+                {!isRecording && !isProcessing && isOffTopic && (
+                  <Badge
+                    variant="outline"
+                    className="gap-1 text-[10px] font-mono text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-800 bg-amber-50/60 dark:bg-amber-950/30"
+                  >
+                    <AlertTriangle className="w-3 h-3" />
+                    Hors sujet
                   </Badge>
                 )}
               </div>
             </div>
             <DialogDescription>
-              {isRecording
-                ? 'Le texte reconnu s’affiche en temps réel ci-dessous. Cliquez sur « Terminer & Remplir » lorsque vous avez terminé.'
-                : 'Consultez, éditez, copiez ou ré-analysez le texte de votre dictée médicale.'}
+              Étape 1 : cliquez sur « Terminer » pour afficher et vérifier votre dictée. Étape 2 : « Remplir » s’active uniquement si le texte est médicalement valide.
             </DialogDescription>
           </DialogHeader>
 
@@ -402,6 +445,42 @@ export function VoiceScribeBar({
             </div>
           )}
 
+          {/* Off-topic / Validation status banner */}
+          {!isRecording && !isProcessing && isOffTopic && (
+            <div className="flex items-start gap-2.5 p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="font-semibold">Dictée hors sujet — bouton « Remplir » désactivé</p>
+                <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90">
+                  Aucune information clinique (motif, constantes, examen, diagnostic ou médicament) n’a été détectée. Vous pouvez éditer ou copier le texte ci-dessous, ou lancer une nouvelle dictée.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {!isRecording && !isProcessing && canFillForm && extractedData && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60 text-[11px] text-emerald-900 dark:text-emerald-200">
+              <span className="font-medium flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                Données extraites prêtes :
+                <span className="font-mono">
+                  {[
+                    extractedData.motif ? 'Motif' : null,
+                    extractedData.bloodPressure ? `TA ${extractedData.bloodPressure}` : null,
+                    extractedData.weightKg != null ? `${extractedData.weightKg} kg` : null,
+                    extractedData.heartRateBpm != null ? `${extractedData.heartRateBpm} bpm` : null,
+                    extractedData.diagnosis ? 'Diagnostic' : null,
+                    extractedData.medications.length > 0
+                      ? `${extractedData.medications.length} Rx`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </span>
+            </div>
+          )}
+
           {/* Transcript stage: Live / Read / Edit */}
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -413,23 +492,39 @@ export function VoiceScribeBar({
               {!isRecording && !isProcessing && hasTranscript && (
                 <div className="flex items-center gap-1.5">
                   {!isEditing ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={handleStartEditing}
-                      className="h-7 px-2.5 text-[11px] gap-1 cursor-pointer"
-                    >
-                      <Pencil className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                      <span>Éditer</span>
-                    </Button>
+                    <>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={handleStartEditing}
+                        className="h-7 px-2.5 text-[11px] gap-1 cursor-pointer"
+                      >
+                        <Pencil className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                        <span>Éditer</span>
+                      </Button>
+
+                      {state === 'IDLE' && onReprocessTranscript && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => onReprocessTranscript(activeTranscript)}
+                          className="h-7 px-2.5 text-[11px] gap-1 border-emerald-500/40 text-emerald-700 dark:text-emerald-400 cursor-pointer"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          <span>Analyser</span>
+                        </Button>
+                      )}
+                    </>
                   ) : (
                     <>
                       <Button
                         type="button"
+                        variant="outline"
                         size="sm"
-                        onClick={handleSaveEdit}
-                        className="h-7 px-2.5 text-[11px] gap-1 bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 cursor-pointer"
+                        onClick={handleSaveOnlyEdit}
+                        className="h-7 px-2.5 text-[11px] gap-1 cursor-pointer"
                       >
                         <Check className="w-3 h-3" />
                         <span>Enregistrer</span>
@@ -439,11 +534,11 @@ export function VoiceScribeBar({
                         <Button
                           type="button"
                           size="sm"
-                          onClick={handleApplyEditedTranscript}
-                          className="h-7 px-2.5 text-[11px] gap-1 bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                          onClick={handleSaveAndVerifyEdit}
+                          className="h-7 px-2.5 text-[11px] gap-1 bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 cursor-pointer"
                         >
                           <Sparkles className="w-3 h-3" />
-                          <span>Enregistrer &amp; Remplir</span>
+                          <span>Enregistrer &amp; Vérifier</span>
                         </Button>
                       )}
 
@@ -504,10 +599,10 @@ export function VoiceScribeBar({
                   <span className="text-zinc-400 italic">
                     {isRecording
                       ? speechRecognitionSupported
-                        ? 'En écoute… Parlez distinctement (motif, constantes, examen clinique, diagnostic, ordonnance).'
-                        : 'Enregistrement audio actif — la transcription sera traitée à la fin de la dictée.'
+                        ? 'En écoute… Parlez distinctement (même pour tester : « hello », ou vos notes cliniques).'
+                        : 'Enregistrement audio actif — le texte apparaîtra après avoir cliqué sur « Terminer ».'
                       : isProcessing
-                        ? 'Extraction clinique en cours…'
+                        ? 'Transcription et vérification médicale en cours…'
                         : 'Aucun texte dicté pour le moment.'}
                   </span>
                 )}
@@ -515,7 +610,7 @@ export function VoiceScribeBar({
             )}
           </div>
 
-          <DialogFooter className="gap-2 pt-2 border-t border-zinc-200 dark:border-zinc-800">
+          <DialogFooter className="flex-wrap gap-2 pt-2 border-t border-zinc-200 dark:border-zinc-800">
             {isRecording ? (
               <>
                 <Button
@@ -531,57 +626,55 @@ export function VoiceScribeBar({
                 <Button
                   type="button"
                   size="sm"
-                  onClick={() => onStopAndTranscribe()}
-                  className="gap-1.5 text-xs bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
+                  onClick={() => onStopRecording()}
+                  className="gap-1.5 text-xs bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 font-semibold cursor-pointer"
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  Terminer &amp; Remplir
+                  <Square className="w-3 h-3 fill-current" />
+                  1. Terminer (Alt + R)
                 </Button>
               </>
-            ) : isProcessing ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setIsModalOpen(false)}
-                className="text-xs cursor-pointer"
-              >
-                Fermer
-              </Button>
             ) : (
               <>
-                {hasTranscript && !isEditing && onReprocessTranscript && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => onReprocessTranscript(activeTranscript)}
-                    className="gap-1.5 text-xs border-emerald-500/40 text-emerald-700 dark:text-emerald-400 cursor-pointer"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    Remplir le formulaire
-                  </Button>
-                )}
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
                   onClick={handleOpenAndStart}
+                  disabled={isProcessing}
                   className="gap-1.5 text-xs cursor-pointer"
                 >
                   <Mic className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                   Nouvelle dictée
                 </Button>
+
                 <Button
                   type="button"
+                  variant="ghost"
                   size="sm"
                   onClick={() => {
                     setIsEditing(false)
                     setIsModalOpen(false)
                   }}
-                  className="text-xs bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 text-white dark:text-zinc-900 cursor-pointer"
+                  className="text-xs cursor-pointer"
                 >
                   Fermer
+                </Button>
+
+                {/* Step 2: Remplir — enabled ONLY when medical extract is valid */}
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleApplyAndClose}
+                  disabled={isProcessing || isEditing || !canFillForm}
+                  className="gap-1.5 text-xs bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:pointer-events-none text-white font-semibold cursor-pointer"
+                  title={
+                    canFillForm
+                      ? 'Remplir le formulaire de consultation'
+                      : 'Disponible uniquement si la dictée contient des données médicales valides'
+                  }
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  2. Remplir le formulaire
                 </Button>
               </>
             )}

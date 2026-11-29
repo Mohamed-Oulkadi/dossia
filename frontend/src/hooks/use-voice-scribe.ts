@@ -24,11 +24,32 @@ export interface VoiceConsultationExtract {
   suggestedBilans: string[]
 }
 
-export type VoiceScribeState = 'IDLE' | 'RECORDING' | 'PROCESSING' | 'COMPLETED' | 'ERROR'
+export type VoiceScribeState =
+  | 'IDLE'
+  | 'RECORDING'
+  | 'PROCESSING'
+  | 'READY_TO_FILL'
+  | 'OFF_TOPIC'
+  | 'COMPLETED'
+  | 'ERROR'
 
 export interface UseVoiceScribeOptions {
   onSuccess?: (data: VoiceConsultationExtract) => void
   onError?: (error: Error) => void
+}
+
+export function hasClinicalExtractContent(data: VoiceConsultationExtract | null): boolean {
+  if (!data) return false
+  return Boolean(
+    data.motif?.trim() ||
+    data.clinicalNotes?.trim() ||
+    data.diagnosis?.trim() ||
+    data.bloodPressure?.trim() ||
+    (data.weightKg !== null && data.weightKg !== undefined) ||
+    (data.heartRateBpm !== null && data.heartRateBpm !== undefined) ||
+    (data.medications && data.medications.length > 0) ||
+    (data.suggestedBilans && data.suggestedBilans.length > 0)
+  )
 }
 
 export function useVoiceScribe(options?: UseVoiceScribeOptions) {
@@ -49,7 +70,7 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
   const speechTranscriptRef = useRef<string>('')
   const [liveTranscript, setLiveTranscript] = useState<string>('')
 
-  // API Mutation to send the audio blob and transcript to Dossia backend
+  // Step 1 API Mutation: Transcribe & validate clinical relevance WITHOUT auto-filling the form yet
   const scribeMutation = useMutation<
     VoiceConsultationExtract,
     Error,
@@ -81,47 +102,39 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
           headers: {
             'Content-Type': 'multipart/form-data',
           },
-          timeout: 75000, // 75 seconds dedicated timeout for cloud LLM clinical inference
+          timeout: 75000,
         }
       )
       return response.data
     },
     onSuccess: (data) => {
-      if (data.rawTranscript?.trim()) {
-        setLiveTranscript(data.rawTranscript.trim())
+      const preservedTranscript = (data.rawTranscript || speechTranscriptRef.current || '').trim()
+      if (preservedTranscript) {
+        speechTranscriptRef.current = preservedTranscript
+        setLiveTranscript(preservedTranscript)
       }
 
-      const hasClinicalContent = Boolean(
-        data.motif?.trim() ||
-        data.clinicalNotes?.trim() ||
-        data.diagnosis?.trim() ||
-        data.bloodPressure?.trim() ||
-        (data.weightKg !== null && data.weightKg !== undefined) ||
-        (data.heartRateBpm !== null && data.heartRateBpm !== undefined) ||
-        (data.medications && data.medications.length > 0) ||
-        (data.suggestedBilans && data.suggestedBilans.length > 0)
-      )
+      const normalizedData: VoiceConsultationExtract = {
+        ...data,
+        rawTranscript: preservedTranscript,
+      }
 
-      if (!hasClinicalContent) {
-        setState('IDLE')
-        setExtractedData(null)
-        toast.warning('Aucune information médicale détectée', {
-          description: 'La dictée semble hors sujet ou incompréhensible. Le formulaire n’a pas été modifié.',
+      if (!hasClinicalExtractContent(normalizedData)) {
+        setExtractedData(normalizedData)
+        setState('OFF_TOPIC')
+        toast.warning('Dictée hors sujet', {
+          description: 'Aucune information médicale détectée. Corrigez la dictée ou recommencez.',
         })
         return
       }
 
-      setState('COMPLETED')
-      setExtractedData(data)
-      toast.success('Dictée médicale structurée avec succès !', {
-        description: `${data.medications.length} médicament(s) identifié(s) · Constantes extraites`,
-      })
-      options?.onSuccess?.(data)
+      setExtractedData(normalizedData)
+      setState('READY_TO_FILL')
     },
     onError: (err) => {
       setState('ERROR')
       setError(err)
-      toast.error('Erreur lors du traitement de la dictée vocale', {
+      toast.error('Erreur lors de l’analyse de la dictée vocale', {
         description: err.message || 'Veuillez vérifier votre micro et réessayer.',
       })
       options?.onError?.(err)
@@ -153,7 +166,6 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
           sum += dataArray[i]
         }
         const avg = sum / bufferLength
-        // Normalize 0..1
         setAudioLevel(Math.min(1, avg / 128))
         animFrameRef.current = requestAnimationFrame(updateLevel)
       }
@@ -176,6 +188,7 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
     }
     if (speechRecognitionRef.current) {
       try {
+        speechRecognitionRef.current.onend = null
         speechRecognitionRef.current.abort()
       } catch (_) {}
       speechRecognitionRef.current = null
@@ -219,10 +232,9 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
       })
       streamRef.current = stream
 
-      // Audio level analyser
       startAudioAnalyzer(stream)
 
-      // Start Web Speech API Recognition in French (real-time voice to text)
+      // Start Web Speech API Recognition in French (captures live speech including short words)
       const SpeechRecognition =
         (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
       if (SpeechRecognition) {
@@ -256,7 +268,6 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
         }
       }
 
-      // MediaRecorder with best supported mimeType
       const mimeTypes = [
         'audio/webm;codecs=opus',
         'audio/webm',
@@ -282,10 +293,9 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
       }
 
       mediaRecorderRef.current = recorder
-      recorder.start(250) // collect slices every 250ms
+      recorder.start(250)
       setState('RECORDING')
 
-      // Timer counter
       timerIntervalRef.current = window.setInterval(() => {
         setRecordingSeconds((prev) => prev + 1)
       }, 1000)
@@ -300,50 +310,90 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
     }
   }, [cleanupMediaResources])
 
-  // Stop recording and send audio to backend
-  const stopAndTranscribe = useCallback((consultationIdArg?: string | unknown) => {
-    const safeConsultationId =
-      typeof consultationIdArg === 'string' &&
-      consultationIdArg !== '[object Object]' &&
-      consultationIdArg.trim() !== ''
-        ? consultationIdArg.trim()
-        : undefined
+  // Step 1: Stop recording, flush final speech-to-text, show transcript & validate relevance
+  const stopRecording = useCallback(
+    (consultationIdArg?: string | unknown) => {
+      const safeConsultationId =
+        typeof consultationIdArg === 'string' &&
+        consultationIdArg !== '[object Object]' &&
+        consultationIdArg.trim() !== ''
+          ? consultationIdArg.trim()
+          : undefined
 
-    const recorder = mediaRecorderRef.current
-    if (!recorder || recorder.state === 'inactive') return
+      const recorder = mediaRecorderRef.current
+      if (!recorder || recorder.state === 'inactive') return
 
-    setState('PROCESSING')
+      setState('PROCESSING')
 
-    // Stop speech recognition and get latest transcript
-    if (speechRecognitionRef.current) {
-      try {
-        speechRecognitionRef.current.stop()
-      } catch (_) {}
-    }
-    const capturedTranscript = speechTranscriptRef.current.trim()
+      // Flush final Web Speech recognition results before reading speechTranscriptRef
+      const flushSpeechRecognition = new Promise<void>((resolve) => {
+        const recognition = speechRecognitionRef.current
+        if (!recognition) {
+          resolve()
+          return
+        }
+        let settled = false
+        const finish = () => {
+          if (!settled) {
+            settled = true
+            resolve()
+          }
+        }
+        const timer = window.setTimeout(finish, 300)
+        recognition.onend = () => {
+          window.clearTimeout(timer)
+          finish()
+        }
+        try {
+          recognition.stop()
+        } catch {
+          window.clearTimeout(timer)
+          finish()
+        }
+      })
 
-    recorder.onstop = () => {
-      const mime = recorder.mimeType || 'audio/webm'
-      const audioBlob = new Blob(audioChunksRef.current, { type: mime })
-      cleanupMediaResources()
+      recorder.onstop = async () => {
+        await flushSpeechRecognition
+        const mime = recorder.mimeType || 'audio/webm'
+        const audioBlob = new Blob(audioChunksRef.current, { type: mime })
+        const capturedTranscript = speechTranscriptRef.current.trim()
+        cleanupMediaResources()
 
-      if (audioBlob.size === 0 && !capturedTranscript) {
-        setState('ERROR')
-        toast.error('Aucun son enregistré', {
-          description: 'Veuillez parler distinctement dans le micro.',
+        if (audioBlob.size === 0 && !capturedTranscript) {
+          setState('ERROR')
+          toast.error('Aucun son enregistré', {
+            description: 'Veuillez parler distinctement dans le micro.',
+          })
+          return
+        }
+
+        scribeMutation.mutate({
+          audioBlob,
+          transcript: capturedTranscript,
+          consultationId: safeConsultationId,
         })
-        return
       }
 
-      scribeMutation.mutate({
-        audioBlob,
-        transcript: capturedTranscript,
-        consultationId: safeConsultationId,
-      })
-    }
+      recorder.stop()
+    },
+    [cleanupMediaResources, scribeMutation]
+  )
 
-    recorder.stop()
-  }, [cleanupMediaResources, scribeMutation])
+  // Step 2: Apply validated extract into the consultation form
+  const applyExtractToForm = useCallback(() => {
+    if (!extractedData || !hasClinicalExtractContent(extractedData)) {
+      toast.warning('Impossible de remplir le formulaire', {
+        description: 'La dictée est hors sujet ou ne contient aucune donnée médicale.',
+      })
+      return false
+    }
+    setState('COMPLETED')
+    toast.success('Formulaire rempli depuis la dictée !', {
+      description: `${extractedData.medications.length} médicament(s) · Données cliniques appliquées`,
+    })
+    options?.onSuccess?.(extractedData)
+    return true
+  }, [extractedData, options])
 
   // Cancel recording without sending
   const cancelRecording = useCallback(() => {
@@ -359,20 +409,21 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
     setRecordingSeconds(0)
   }, [cleanupMediaResources])
 
-  // Update edited transcript locally
+  // Update edited transcript locally (invalidates prior fill readiness until re-analyzed)
   const updateTranscript = useCallback((nextTranscript: string) => {
     speechTranscriptRef.current = nextTranscript
     setLiveTranscript(nextTranscript)
     setExtractedData((prev) => (prev ? { ...prev, rawTranscript: nextTranscript } : prev))
+    setState('IDLE')
   }, [])
 
-  // Re-run medical extraction from an edited transcript
+  // Re-run medical extraction & validation from an edited transcript
   const reprocessTranscript = useCallback(
     (editedTranscript: string, consultationIdArg?: string | unknown) => {
       const clean = editedTranscript.trim()
       if (!clean) {
         toast.warning('Transcription vide', {
-          description: 'Saisissez ou dictez du texte avant de relancer l’extraction.',
+          description: 'Saisissez ou dictez du texte avant de vérifier la dictée.',
         })
         return
       }
@@ -404,24 +455,30 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
     setState('IDLE')
   }, [cancelRecording])
 
-  // Clean on unmount
   useEffect(() => {
     return () => {
       cleanupMediaResources()
     }
   }, [cleanupMediaResources])
 
+  const canFillForm =
+    (state === 'READY_TO_FILL' || state === 'COMPLETED') &&
+    hasClinicalExtractContent(extractedData)
+
   return {
     state,
     isRecording: state === 'RECORDING',
     isProcessing: state === 'PROCESSING',
+    isOffTopic: state === 'OFF_TOPIC',
+    canFillForm,
     recordingSeconds,
     audioLevel,
     extractedData,
     liveTranscript,
     error,
     startRecording,
-    stopAndTranscribe,
+    stopRecording,
+    applyExtractToForm,
     cancelRecording,
     updateTranscript,
     reprocessTranscript,
