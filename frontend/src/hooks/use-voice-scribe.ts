@@ -175,6 +175,10 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
       setRecordingSeconds(0)
       setError(null)
 
+      if (!window.isSecureContext) {
+        throw new Error("L'accès au microphone nécessite une connexion sécurisée (HTTPS).")
+      }
+
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         throw new Error("L'accès au microphone n'est pas supporté par ce navigateur.")
       }
