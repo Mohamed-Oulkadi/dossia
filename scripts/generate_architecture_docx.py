@@ -555,6 +555,13 @@ CHANGELOG_ENTRIES = [
         "modules": "docker:nginx, backend:auth, frontend:hooks",
         "migrations": "N/A (Reverse Proxy TLS Header & CORS Hardening)",
         "summary": "Resolved production 403 Invalid CORS request rejections behind Coolify/Traefik TLS termination: updated docker/nginx/default.conf with Nginx map directives ($forwarded_proto, $forwarded_host, $forwarded_port) to preserve upstream Traefik X-Forwarded-Proto, X-Forwarded-Host, and X-Forwarded-Port headers instead of overwriting them with http/80. Externalized Spring Security CORS allowed origin patterns in SecurityConfig.java and application.yml via dossia.security.cors.allowed-origins / CORS_ALLOWED_ORIGINS (wired into docker-compose.coolify.yml). Added explicit window.isSecureContext HTTPS guard in frontend use-voice-scribe.ts for clear French error feedback on non-HTTPS origins. Added CorsForwardedHeadersSecurityTest (3/3 passed; full backend suite 82/82 passed)."
+    },
+    {
+        "phase": "Phase 30: Voice Scribe Zero-Hallucination & Off-Topic Guard",
+        "date": "November 2026",
+        "modules": "backend:consultation, frontend:hooks",
+        "migrations": "N/A (Clinical AI Safety & Off-Topic Filtering)",
+        "summary": "Eliminated clinical hallucination and mock-data leakage in FrenchMedicalVoiceScribeServiceImpl: rejected placeholder API keys (sk-placeholder*), blocked fabricated offline 'oropharynx' consultation fallback when running under prod profile, added strict isMedicalDictation off-topic filtering in the LLM system prompt and deterministic extractor, and removed synthetic default '12/8' bloodPressure and 'Consultation clinique' diagnosis fallbacks when unmentioned. Updated frontend use-voice-scribe.ts to detect empty extracts and alert the clinician without modifying or highlighting the consultation form. Expanded FrenchMedicalVoiceScribeServiceTest with 3 zero-hallucination tests."
     }
 ]
 

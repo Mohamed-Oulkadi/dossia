@@ -69,8 +69,24 @@ public class FrenchMedicalVoiceScribeServiceImpl implements FrenchMedicalVoiceSc
     @Value("${dossia.ai.model:gpt-4o-mini}")
     private String aiModel;
 
+    @Value("${spring.profiles.active:}")
+    private String activeProfiles;
+
     private static final Pattern BLOOD_PRESSURE_PATTERN = Pattern.compile("(\\d{1,3})\\s*(?:/|sur|SUR)\\s*(\\d{1,3})");
     private static final Pattern BRAND_TOKEN_PATTERN = Pattern.compile("^([A-Za-zÀ-ÿ\\-]+)");
+    private static final Pattern CLINICAL_CONTENT_PATTERN = Pattern.compile(
+            "\\b(douleur|mal|fièvre|fievre|fébrile|febrile|toux|céphalée|cephalee|migraine|vertige|nausée|nausee|"
+                    + "vomissement|diarrhée|diarrhee|constipation|asthme|dyspnée|dyspnee|angine|pharyngite|rhinite|"
+                    + "rhinopharyngite|otite|sinusite|bronchite|infection|allergie|urticaire|prurit|éruption|eruption|"
+                    + "papule|érythém|erythem|tension|fréquence|frequence|auscultation|examen|clinique|abdomen|thorax|"
+                    + "gorge|oreille|poumon|cœur|coeur|ordonnance|traitement|prescription|comprimé|comprime|gélule|"
+                    + "gelule|sirop|sachet|posologie|symptôme|symptome|antécédent|antecedent|bilan|analyse|radio|"
+                    + "échographie|echographie|patient|patiente|malade|crise|plaie|fracture|entorse|œdème|oedeme|"
+                    + "glycémie|glycemie|diabète|diabete|hypertension|brûlure|brulure|fatigue|asthénie|asthenie|"
+                    + "insomnie|anxiété|anxiete|palpitation|constante|poids|température|temperature|pouls|bpm|"
+                    + "diagnostic|consulte|motif|mg|ml|kg|kilos?)\\b",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
 
     @Override
     @Transactional
@@ -95,17 +111,17 @@ public class FrenchMedicalVoiceScribeServiceImpl implements FrenchMedicalVoiceSc
 
         VoiceConsultationExtractDto rawExtract;
 
-        if (apiKey != null && !apiKey.isBlank()) {
+        if (hasValidApiKey()) {
             log.info("Processing French medical dictation using remote AI model (clinic: {})", effectiveClinicId);
             try {
                 rawExtract = callRemoteAiScribe(audio, clientTranscript);
             } catch (Exception ex) {
-                log.warn("Remote AI Scribe invocation failed: {}, falling back to simulated French medical extractor", ex.getMessage());
-                rawExtract = generateSimulatedExtract(audio, clientTranscript);
+                log.warn("Remote AI Scribe invocation failed: {}, falling back safely", ex.getMessage());
+                rawExtract = handleFallbackExtract(audio, clientTranscript);
             }
         } else {
-            log.info("No AI API key configured; using deterministic French medical clinical mock (clinic: {})", effectiveClinicId);
-            rawExtract = generateSimulatedExtract(audio, clientTranscript);
+            log.info("No valid AI API key configured; using safe deterministic extractor (clinic: {})", effectiveClinicId);
+            rawExtract = handleFallbackExtract(audio, clientTranscript);
         }
 
         // Moroccan Drug Catalog Normalization
@@ -174,10 +190,11 @@ public class FrenchMedicalVoiceScribeServiceImpl implements FrenchMedicalVoiceSc
                 Tu reçois la transcription brute d'une dictée médicale en français (captée par reconnaissance vocale pouvant contenir des coquilles phonétiques ou liaisons).
                 Extrais et structure rigoureusement les informations médicales au format JSON strict :
                 {
-                  "motif": "string (motif concis de consultation, sans virgule orpheline en début de phrase)",
-                  "clinicalNotes": "string (examen clinique et anamnèse rédigés en français médical académique et professionnel)",
-                  "diagnosis": "string (diagnostic médical retenu UNIQUEMENT, sans y inclure le traitement ou l'ordonnance)",
-                  "bloodPressure": "string (tension artérielle normalisée, ex: 11/7, 12/8 ou 120/80)",
+                  "isMedicalDictation": true,
+                  "motif": "string (motif concis de consultation, sans virgule orpheline en début de phrase, ou chaîne vide)",
+                  "clinicalNotes": "string (examen clinique et anamnèse rédigés en français médical académique et professionnel, ou chaîne vide)",
+                  "diagnosis": "string (diagnostic médical retenu UNIQUEMENT, sans y inclure le traitement ou l'ordonnance, ou chaîne vide)",
+                  "bloodPressure": "string ou null (tension artérielle normalisée UNIQUEMENT si dictée, ex: 11/7, 12/8 ou 120/80, sinon null)",
                   "weightKg": number ou null,
                   "heartRateBpm": integer ou null,
                   "medications": [
@@ -190,7 +207,9 @@ public class FrenchMedicalVoiceScribeServiceImpl implements FrenchMedicalVoiceSc
                   ],
                   "suggestedBilans": ["string (analyses biologiques ou examens d'imagerie)"]
                 }
-                Règles de transcription vocale & robustesse clinique :
+                Règles de transcription vocale & tolérance zéro aux hallucinations :
+                - Si la transcription est hors sujet, non médicale, vide, incompréhensible, ou ne contient aucune information clinique (ex: 'my name is ben', salutations, bavardage, test micro), mets "isMedicalDictation": false et retourne UNIQUEMENT des champs vides (motif: "", clinicalNotes: "", diagnosis: "", bloodPressure: null, weightKg: null, heartRateBpm: null, medications: [], suggestedBilans: []).
+                - N'invente JAMAIS de constante vitale (ne mets jamais '12/8' par défaut si la tension n'est pas dictée), ni de symptôme, ni d'examen, ni de médicament absent de la dictée.
                 - Corrige intelligemment les coquilles phonétiques fréquentes :
                   * Constantes : 'tension en sur 7' ou 'onze sur sept' -> '11/7' ; 'pulses 80' ou 'pouls 80' -> heartRateBpm: 80.
                   * Médicaments : 'erius 5000 g' ou 'erius 5 mg' -> 'Aerius 5mg' (antihistaminique 5 mg) ; 'prix malin' ou 'prix malin lanciant' -> 'Primalan'.
@@ -318,10 +337,14 @@ public class FrenchMedicalVoiceScribeServiceImpl implements FrenchMedicalVoiceSc
             }
 
             JsonNode root = objectMapper.readTree(cleanJson);
+            if (root.has("isMedicalDictation") && !root.path("isMedicalDictation").asBoolean(true)) {
+                log.info("AI flagged dictation as non-medical/off-topic; returning empty extract.");
+                return emptyExtract(rawTranscript);
+            }
             String motif = root.path("motif").asText("").replaceAll("^[\\s,;:]+", "");
             String clinicalNotes = root.path("clinicalNotes").asText("");
             String diagnosis = root.path("diagnosis").asText("").replaceAll("^[\\s,;:]+", "");
-            String bloodPressure = root.path("bloodPressure").asText("12/8");
+            String bloodPressure = root.hasNonNull("bloodPressure") ? root.path("bloodPressure").asText("") : null;
 
             BigDecimal weight = root.hasNonNull("weightKg")
                     ? BigDecimal.valueOf(root.path("weightKg").asDouble())
@@ -364,18 +387,57 @@ public class FrenchMedicalVoiceScribeServiceImpl implements FrenchMedicalVoiceSc
             );
         } catch (Exception ex) {
             log.error("Failed to parse extracted JSON from AI response: {}", ex.getMessage());
-            return generateSimulatedExtract(null, rawTranscript);
+            return handleFallbackExtract(null, rawTranscript);
         }
     }
 
+    private boolean hasValidApiKey() {
+        if (apiKey == null || apiKey.isBlank()) {
+            return false;
+        }
+        String trimmed = apiKey.trim().toLowerCase();
+        return !trimmed.startsWith("sk-placeholder") && !trimmed.contains("placeholder");
+    }
+
+    private boolean isProdProfile() {
+        return activeProfiles != null && Arrays.stream(activeProfiles.split(","))
+                .map(String::trim)
+                .anyMatch("prod"::equalsIgnoreCase);
+    }
+
+    private VoiceConsultationExtractDto handleFallbackExtract(MultipartFile audio, String clientTranscript) {
+        if (clientTranscript != null && !clientTranscript.isBlank()) {
+            return generateSimulatedExtract(audio, clientTranscript);
+        }
+        if (isProdProfile()) {
+            log.warn("No transcript available in prod profile; returning empty extract instead of fabricating mock clinical notes.");
+            return emptyExtract("");
+        }
+        return generateSimulatedExtract(audio, null);
+    }
+
+    private VoiceConsultationExtractDto emptyExtract(String rawTranscript) {
+        return new VoiceConsultationExtractDto(
+                rawTranscript != null ? rawTranscript : "",
+                "",
+                "",
+                "",
+                null,
+                null,
+                null,
+                List.of(),
+                List.of()
+        );
+    }
+
     /**
-     * Deterministic, authentic French medical consultation mock for offline dev & CI environments.
-     * Uses doctor's actual dictation if provided to avoid fabricating symptoms.
+     * Deterministic, authentic French medical consultation extractor for offline dev & CI environments.
+     * Uses doctor's actual dictation if provided and refuses to fabricate clinical data for off-topic speech.
      */
     private VoiceConsultationExtractDto generateSimulatedExtract(MultipartFile audio, String clientTranscript) {
         if (clientTranscript != null && !clientTranscript.isBlank()) {
             String cleanText = clientTranscript.trim();
-            String bp = "12/8";
+            String bp = null;
             Matcher bpMatcher = BLOOD_PRESSURE_PATTERN.matcher(cleanText);
             if (bpMatcher.find()) {
                 bp = bpMatcher.group(1) + "/" + bpMatcher.group(2);
@@ -409,7 +471,7 @@ public class FrenchMedicalVoiceScribeServiceImpl implements FrenchMedicalVoiceSc
                 }
             }
 
-            String diag = "Consultation clinique";
+            String diag = "";
             Matcher diagMatcher = Pattern.compile("(?:diagnostic(?:\\s*retenu)?|c'est une|c'est un|conclusion|il s'agit d'une|il s'agit d'un)\\s*[:;,]?\\s*([^.\\n]+)", Pattern.CASE_INSENSITIVE).matcher(cleanText);
             if (diagMatcher.find()) {
                 diag = diagMatcher.group(1).trim();
@@ -420,19 +482,6 @@ public class FrenchMedicalVoiceScribeServiceImpl implements FrenchMedicalVoiceSc
                     diag = diag.substring(0, treatIdx).trim();
                 }
                 diag = diag.replaceAll("^[\\s,;:]+", "");
-            }
-
-            String motif = cleanText;
-            Matcher motifMatcher = Pattern.compile("(?:motif(?:\\s*de\\s*(?:la)?\\s*consultation)?|consulte\\s*pour)\\s*[:;,]?\\s*([^.\\n]+)", Pattern.CASE_INSENSITIVE).matcher(cleanText);
-            if (motifMatcher.find()) {
-                motif = motifMatcher.group(1).trim().replaceAll("^[\\s,;:]+", "");
-            } else {
-                int firstDot = cleanText.indexOf('.');
-                if (firstDot > 5 && firstDot < 140) {
-                    motif = cleanText.substring(0, firstDot).trim().replaceAll("^[\\s,;:]+", "");
-                } else if (cleanText.length() > 90) {
-                    motif = cleanText.substring(0, 90).replaceAll("^[\\s,;:]+", "") + "...";
-                }
             }
 
             List<ExtractedMedicationDto> meds = new ArrayList<>();
@@ -467,6 +516,32 @@ public class FrenchMedicalVoiceScribeServiceImpl implements FrenchMedicalVoiceSc
             if (lower.contains("crp")) bilans.add("CRP (Protéine C-Réactive)");
             if (lower.contains("échographie") || lower.contains("echographie")) bilans.add("Échographie abdominale");
             if (lower.contains("pylori")) bilans.add("Sérologie Helicobacter pylori");
+
+            boolean hasMedicalSignal = bp != null
+                    || weight != null
+                    || heartRate != null
+                    || !diag.isBlank()
+                    || !meds.isEmpty()
+                    || !bilans.isEmpty()
+                    || CLINICAL_CONTENT_PATTERN.matcher(cleanText).find();
+
+            if (!hasMedicalSignal) {
+                log.info("Dictation contains no recognized clinical content; ignoring off-topic speech.");
+                return emptyExtract(cleanText);
+            }
+
+            String motif = cleanText;
+            Matcher motifMatcher = Pattern.compile("(?:motif(?:\\s*de\\s*(?:la)?\\s*consultation)?|consulte\\s*pour)\\s*[:;,]?\\s*([^.\\n]+)", Pattern.CASE_INSENSITIVE).matcher(cleanText);
+            if (motifMatcher.find()) {
+                motif = motifMatcher.group(1).trim().replaceAll("^[\\s,;:]+", "");
+            } else {
+                int firstDot = cleanText.indexOf('.');
+                if (firstDot > 5 && firstDot < 140) {
+                    motif = cleanText.substring(0, firstDot).trim().replaceAll("^[\\s,;:]+", "");
+                } else if (cleanText.length() > 90) {
+                    motif = cleanText.substring(0, 90).replaceAll("^[\\s,;:]+", "") + "...";
+                }
+            }
 
             return new VoiceConsultationExtractDto(
                     cleanText,
@@ -589,7 +664,7 @@ public class FrenchMedicalVoiceScribeServiceImpl implements FrenchMedicalVoiceSc
     }
 
     private String normalizeBloodPressure(String bp) {
-        if (bp == null || bp.isBlank()) return "12/8";
+        if (bp == null || bp.isBlank()) return null;
         String lower = bp.toLowerCase().trim();
         if (lower.contains("en sur 7") || lower.contains("11 sur 7") || lower.contains("onze sur 7")) {
             return "11/7";

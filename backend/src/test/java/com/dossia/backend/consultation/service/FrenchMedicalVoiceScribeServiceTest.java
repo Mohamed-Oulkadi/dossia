@@ -15,6 +15,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Pageable;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -119,5 +120,86 @@ class FrenchMedicalVoiceScribeServiceTest {
         assertThat(savedLog.getRawTranscript()).isNotBlank();
         assertThat(savedLog.getExtractedJson()).contains("Rhinopharyngite");
         assertThat(savedLog.getProcessingTimeMs()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("Should return empty extract for off-topic / non-medical dictation (zero hallucination)")
+    void shouldReturnEmptyExtractForOffTopicSpeech() {
+        UUID clinicId = UUID.randomUUID();
+        MockMultipartFile audioFile = new MockMultipartFile(
+                "audio",
+                "dictee_medicale.webm",
+                "audio/webm",
+                new byte[4096]
+        );
+
+        VoiceConsultationExtractDto extract = scribeService.processFrenchMedicalVoice(
+                audioFile,
+                "my name is ben",
+                clinicId,
+                null
+        );
+
+        assertThat(extract.rawTranscript()).isEqualTo("my name is ben");
+        assertThat(extract.motif()).isEmpty();
+        assertThat(extract.clinicalNotes()).isEmpty();
+        assertThat(extract.diagnosis()).isEmpty();
+        assertThat(extract.bloodPressure()).isNull();
+        assertThat(extract.weightKg()).isNull();
+        assertThat(extract.heartRateBpm()).isNull();
+        assertThat(extract.medications()).isEmpty();
+        assertThat(extract.suggestedBilans()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Should never fabricate mock oropharynx consultation in prod profile when transcript is missing")
+    void shouldNeverFabricateMockInProdProfile() {
+        UUID clinicId = UUID.randomUUID();
+        ReflectionTestUtils.setField(scribeService, "activeProfiles", "prod");
+        ReflectionTestUtils.setField(scribeService, "apiKey", "sk-placeholder-vault-managed-key");
+
+        MockMultipartFile audioFile = new MockMultipartFile(
+                "audio",
+                "dictee_medicale.webm",
+                "audio/webm",
+                new byte[4096]
+        );
+
+        VoiceConsultationExtractDto extract = scribeService.processFrenchMedicalVoice(
+                audioFile,
+                "",
+                clinicId,
+                null
+        );
+
+        assertThat(extract.motif()).isEmpty();
+        assertThat(extract.clinicalNotes()).isEmpty();
+        assertThat(extract.diagnosis()).isEmpty();
+        assertThat(extract.bloodPressure()).isNull();
+        assertThat(extract.medications()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Should not invent default 12/8 blood pressure when dictation omits blood pressure")
+    void shouldNotInventDefaultBloodPressureWhenUnmentioned() {
+        UUID clinicId = UUID.randomUUID();
+        MockMultipartFile audioFile = new MockMultipartFile(
+                "audio",
+                "dictee_medicale.webm",
+                "audio/webm",
+                new byte[4096]
+        );
+
+        VoiceConsultationExtractDto extract = scribeService.processFrenchMedicalVoice(
+                audioFile,
+                "Le patient consulte pour une douleur abdominale aiguë avec fièvre depuis deux jours.",
+                clinicId,
+                null
+        );
+
+        assertThat(extract.motif()).contains("douleur abdominale");
+        assertThat(extract.clinicalNotes()).contains("douleur abdominale");
+        assertThat(extract.bloodPressure()).isNull();
+        assertThat(extract.diagnosis()).isEmpty();
     }
 }

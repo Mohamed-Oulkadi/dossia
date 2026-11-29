@@ -17,7 +17,7 @@ export interface VoiceConsultationExtract {
   motif: string
   clinicalNotes: string
   diagnosis: string
-  bloodPressure: string
+  bloodPressure: string | null
   weightKg: number | null
   heartRateBpm: number | null
   medications: ExtractedMedication[]
@@ -85,6 +85,26 @@ export function useVoiceScribe(options?: UseVoiceScribeOptions) {
       return response.data
     },
     onSuccess: (data) => {
+      const hasClinicalContent = Boolean(
+        data.motif?.trim() ||
+        data.clinicalNotes?.trim() ||
+        data.diagnosis?.trim() ||
+        data.bloodPressure?.trim() ||
+        (data.weightKg !== null && data.weightKg !== undefined) ||
+        (data.heartRateBpm !== null && data.heartRateBpm !== undefined) ||
+        (data.medications && data.medications.length > 0) ||
+        (data.suggestedBilans && data.suggestedBilans.length > 0)
+      )
+
+      if (!hasClinicalContent) {
+        setState('IDLE')
+        setExtractedData(null)
+        toast.warning('Aucune information médicale détectée', {
+          description: 'La dictée semble hors sujet ou incompréhensible. Le formulaire n’a pas été modifié.',
+        })
+        return
+      }
+
       setState('COMPLETED')
       setExtractedData(data)
       toast.success('Dictée médicale structurée avec succès !', {
