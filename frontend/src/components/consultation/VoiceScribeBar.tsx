@@ -1,6 +1,6 @@
 /**
  * VoiceScribeBar — 2-Step Medical Voice Dictation Bar & Real-Time Modal
- * Step 1: Terminer — stops mic and displays raw spoken text (live Web Speech API, backend STT, or local Whisper fallback), with Edit & Copy.
+ * Step 1: Terminer — stops mic and displays literal spoken text (Web Speech API, Whisper /audio/transcriptions, or local Whisper), with Edit & Copy.
  * Step 2: Remplir  — runs clinical validation & extraction; fills the form if medical, or warns "Hors sujet" if not.
  * Strict CNDP Loi 09-08 compliance (Zero-PII audio streaming).
  */
@@ -39,6 +39,8 @@ interface VoiceScribeBarProps {
   isTranscribing?: boolean
   isProcessing: boolean
   isOffTopic: boolean
+  isSpeechApiActive?: boolean
+  silenceDetected?: boolean
   hasRecordedAudio: boolean
   transcriptionStatus?: string
   recordingSeconds: number
@@ -63,6 +65,8 @@ export function VoiceScribeBar({
   isTranscribing = false,
   isProcessing,
   isOffTopic,
+  isSpeechApiActive = false,
+  silenceDetected = false,
   hasRecordedAudio,
   transcriptionStatus = '',
   recordingSeconds,
@@ -84,14 +88,6 @@ export function VoiceScribeBar({
   const [isEditing, setIsEditing] = useState(false)
   const [draftTranscript, setDraftTranscript] = useState('')
   const [hasCopiedTranscript, setHasCopiedTranscript] = useState(false)
-
-  const speechRecognitionSupported =
-    typeof window !== 'undefined' &&
-    Boolean(
-      (window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown })
-        .SpeechRecognition ||
-        (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition
-    )
 
   const isBusy = isTranscribing || isProcessing
 
@@ -188,7 +184,7 @@ export function VoiceScribeBar({
 
   const hasTranscript = activeTranscript.length > 0
   const canClickFill =
-    !isBusy && (isEditing ? draftTranscript.trim().length > 0 : hasTranscript || hasRecordedAudio)
+    !isBusy && (isEditing ? draftTranscript.trim().length > 0 : hasTranscript || (hasRecordedAudio && !silenceDetected))
 
   return (
     <div className="w-full bg-white dark:bg-zinc-950 border-b border-zinc-200 dark:border-zinc-800 transition-colors">
@@ -290,7 +286,7 @@ export function VoiceScribeBar({
             <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-md bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300">
               <Loader2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 animate-spin" />
               <span className="text-xs font-medium animate-pulse">
-                {transcriptionStatus || 'Transcription de votre dictée en cours…'}
+                {transcriptionStatus || 'Transcription littérale en cours…'}
               </span>
             </div>
           )}
@@ -388,7 +384,9 @@ export function VoiceScribeBar({
                       <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
                       <span className="relative inline-flex rounded-full h-2 w-2 bg-rose-600"></span>
                     </span>
-                    <span className="text-[11px] font-semibold">En direct</span>
+                    <span className="text-[11px] font-semibold">
+                      {isSpeechApiActive ? 'En direct' : 'Capture audio'}
+                    </span>
                     <span className="font-mono text-[11px] tabular-nums font-bold">
                       {formatTimer(recordingSeconds)}
                     </span>
@@ -432,9 +430,11 @@ export function VoiceScribeBar({
             </div>
             <DialogDescription>
               {isRecording
-                ? 'Votre dictée s’affiche en temps réel. Cliquez sur « 1. Terminer » lorsque vous avez fini de parler.'
+                ? isSpeechApiActive
+                  ? 'Votre dictée s’affiche en temps réel. Cliquez sur « 1. Terminer » lorsque vous avez fini de parler.'
+                  : 'Parlez dans votre microphone. Cliquez sur « 1. Terminer » pour afficher exactement ce que vous avez dit.'
                 : isTranscribing
-                  ? 'Conversion et transcription de ce que vous venez de dire…'
+                  ? 'Transcription littérale de votre voix en cours (aucune analyse médicale avant « 2. Remplir »)…'
                   : 'Vérifiez, éditez ou copiez le texte ci-dessous, puis cliquez sur « 2. Remplir » pour analyser et remplir le formulaire.'}
             </DialogDescription>
           </DialogHeader>
@@ -590,19 +590,21 @@ export function VoiceScribeBar({
                 ) : isTranscribing ? (
                   <span className="flex items-center gap-2 text-zinc-600 dark:text-zinc-300">
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600 shrink-0" />
-                    <span>{transcriptionStatus || 'Transcription de votre voix en cours…'}</span>
+                    <span>{transcriptionStatus || 'Transcription littérale de votre voix en cours…'}</span>
                   </span>
                 ) : (
                   <span className="text-zinc-400 italic">
                     {isRecording
-                      ? speechRecognitionSupported
+                      ? isSpeechApiActive
                         ? 'En écoute… Parlez distinctement (ex: « hello » ou vos observations cliniques).'
                         : 'Enregistrement audio actif — cliquez sur « 1. Terminer » pour afficher votre texte.'
                       : isProcessing
                         ? 'Analyse médicale et extraction en cours…'
-                        : hasRecordedAudio
-                          ? 'Aucune parole détectée automatiquement. Cliquez sur « Éditer » pour saisir votre texte, ou sur « Nouvelle dictée ».'
-                          : 'Aucun texte dicté pour le moment.'}
+                        : silenceDetected
+                          ? 'Aucun signal vocal détecté (microphone silencieux ou coupé). Vérifiez votre micro ou cliquez sur « Éditer ».'
+                          : hasRecordedAudio
+                            ? 'Aucune parole détectée automatiquement. Cliquez sur « Éditer » pour saisir votre texte, ou sur « Nouvelle dictée ».'
+                            : 'Aucun texte dicté pour le moment.'}
                   </span>
                 )}
               </div>

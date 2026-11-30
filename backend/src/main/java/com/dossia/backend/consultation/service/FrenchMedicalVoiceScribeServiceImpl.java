@@ -84,7 +84,8 @@ public class FrenchMedicalVoiceScribeServiceImpl implements FrenchMedicalVoiceSc
                     + "échographie|echographie|patient|patiente|malade|crise|plaie|fracture|entorse|œdème|oedeme|"
                     + "glycémie|glycemie|diabète|diabete|hypertension|brûlure|brulure|fatigue|asthénie|asthenie|"
                     + "insomnie|anxiété|anxiete|palpitation|constante|poids|température|temperature|pouls|bpm|"
-                    + "diagnostic|consulte|motif|mg|ml|kg|kilos?)\\b",
+                    + "diagnostic|consulte|motif|mg|ml|kg|kilos?|pain|fever|headache|cough|symptom|diagnosis|"
+                    + "prescription|blood pressure|heart rate|medication)\\b",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
 
@@ -164,22 +165,21 @@ public class FrenchMedicalVoiceScribeServiceImpl implements FrenchMedicalVoiceSc
         RestClient restClient = buildAiRestClient();
         String cleanBaseUrl = resolveCleanBaseUrl();
 
-        try {
-            String whisperText = callWhisperTranscription(audio, cleanBaseUrl, restClient);
-            if (whisperText != null && !whisperText.isBlank()) {
-                return whisperText.trim();
+        // Strictly invoke genuine Whisper ASR endpoints (/audio/transcriptions).
+        // Never send raw audio to conversational chat models (/chat/completions), which can answer spoken prompts instead of transcribing verbatim.
+        for (String whisperModel : List.of("whisper-1", "whisper-large-v3-turbo", "gpt-4o-transcribe")) {
+            try {
+                String whisperText = callWhisperTranscription(audio, cleanBaseUrl, restClient, whisperModel);
+                if (whisperText != null && !whisperText.isBlank()) {
+                    return whisperText.trim();
+                }
+            } catch (Exception ex) {
+                String msg = ex.getMessage() != null ? ex.getMessage().toLowerCase() : "";
+                if (msg.contains("404") || msg.contains("not found") || isHostUnreachable(ex)) {
+                    log.info("Remote /audio/transcriptions endpoint unavailable on provider ({}); deferring to browser Whisper.", ex.getMessage());
+                    break;
+                }
             }
-        } catch (Exception ex) {
-            log.info("Remote Whisper endpoint unavailable ({}); attempting audio-capable chat model.", ex.getMessage());
-        }
-
-        try {
-            String multimodalText = callMultimodalAudioTranscription(audio, cleanBaseUrl, restClient);
-            if (multimodalText != null && !multimodalText.isBlank()) {
-                return multimodalText.trim();
-            }
-        } catch (Exception ex) {
-            log.warn("Remote multimodal audio transcription failed cleanly: {}", ex.getMessage());
         }
 
         return "";
@@ -314,18 +314,22 @@ public class FrenchMedicalVoiceScribeServiceImpl implements FrenchMedicalVoiceSc
         return parseExtractedJson(transcript, content);
     }
 
-    private String callWhisperTranscription(MultipartFile audio, String cleanBaseUrl, RestClient restClient) throws Exception {
+    private String callWhisperTranscription(
+            MultipartFile audio,
+            String cleanBaseUrl,
+            RestClient restClient,
+            String whisperModel
+    ) throws Exception {
         MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
         ByteArrayResource audioResource = new ByteArrayResource(audio.getBytes()) {
             @Override
             public String getFilename() {
-                return audio.getOriginalFilename() != null ? audio.getOriginalFilename() : "dictation.webm";
+                return audio.getOriginalFilename() != null ? audio.getOriginalFilename() : "dictation.wav";
             }
         };
         body.add("file", audioResource);
-        body.add("model", "whisper-1");
-        body.add("language", "fr");
-        body.add("prompt", "Dictée médicale française au Maroc. Tension artérielle, constantes, anamnèse, examen clinique, diagnostic et ordonnance.");
+        body.add("model", whisperModel);
+        body.add("response_format", "json");
 
         @SuppressWarnings("unchecked")
         Map<String, Object> whisperResponse = restClient.post()
@@ -339,72 +343,6 @@ public class FrenchMedicalVoiceScribeServiceImpl implements FrenchMedicalVoiceSc
         return whisperResponse != null && whisperResponse.get("text") != null
                 ? whisperResponse.get("text").toString()
                 : "";
-    }
-
-    private String callMultimodalAudioTranscription(MultipartFile audio, String cleanBaseUrl, RestClient restClient) throws Exception {
-        byte[] bytes = audio.getBytes();
-        if (bytes.length == 0) {
-            return "";
-        }
-
-        String filename = audio.getOriginalFilename() != null ? audio.getOriginalFilename().toLowerCase() : "";
-        String contentType = audio.getContentType() != null ? audio.getContentType().toLowerCase() : "";
-        String format = (filename.endsWith(".wav") || contentType.contains("wav")) ? "wav"
-                : (filename.endsWith(".mp3") || contentType.contains("mpeg")) ? "mp3"
-                : "webm";
-
-        String base64Audio = Base64.getEncoder().encodeToString(bytes);
-        List<String> audioModels = List.of("gemini-3.7-flash", "gemini-3.6-flash", "gpt-4o-audio-preview");
-
-        for (String modelName : audioModels) {
-            try {
-                Map<String, Object> requestBody = Map.of(
-                        "model", modelName,
-                        "messages", List.of(
-                                Map.of(
-                                        "role", "user",
-                                        "content", List.of(
-                                                Map.of(
-                                                        "type", "text",
-                                                        "text", "Transcris exactement mot pour mot ce qui est dit dans cet audio (français ou anglais). Retourne UNIQUEMENT la transcription brute sans commentaire ni guillemets, même si le propos est court ou non médical (ex: 'hello'). Si l'audio est silencieux ou incompréhensible, retourne une chaîne vide."
-                                                ),
-                                                Map.of(
-                                                        "type", "input_audio",
-                                                        "input_audio", Map.of("data", base64Audio, "format", format)
-                                                )
-                                        )
-                                )
-                        ),
-                        "temperature", 0.0
-                );
-
-                byte[] responseBytes = restClient.post()
-                        .uri(cleanBaseUrl + "/chat/completions")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
-                        .header(HttpHeaders.ACCEPT, "application/json, text/plain, */*")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .body(requestBody)
-                        .retrieve()
-                        .body(byte[].class);
-
-                if (responseBytes != null && responseBytes.length > 0) {
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> parsed = objectMapper.readValue(
-                            new String(responseBytes, java.nio.charset.StandardCharsets.UTF_8),
-                            Map.class
-                    );
-                    String text = extractChatContent(parsed);
-                    if (text != null && !text.equals("{}") && !text.isBlank()) {
-                        return text.trim();
-                    }
-                }
-            } catch (Exception ex) {
-                if (isHostUnreachable(ex)) {
-                    break;
-                }
-            }
-        }
-        return "";
     }
 
     @SuppressWarnings("unchecked")
@@ -472,6 +410,19 @@ public class FrenchMedicalVoiceScribeServiceImpl implements FrenchMedicalVoiceSc
                 for (JsonNode bilanNode : root.path("suggestedBilans")) {
                     suggestedBilans.add(bilanNode.asText());
                 }
+            }
+
+            // Secondary clinical guardrail: reject off-topic greetings or non-medical text even if LLM skipped isMedicalDictation=false
+            boolean hasStructuredMedicalData = !diagnosis.isBlank()
+                    || (bloodPressure != null && !bloodPressure.isBlank())
+                    || weight != null
+                    || heartRate != null
+                    || !medications.isEmpty()
+                    || !suggestedBilans.isEmpty();
+
+            if (!hasStructuredMedicalData && !CLINICAL_CONTENT_PATTERN.matcher(rawTranscript).find()) {
+                log.info("No clinical signal found in transcript despite LLM extraction; treating as off-topic.");
+                return emptyExtract(rawTranscript);
             }
 
             return new VoiceConsultationExtractDto(

@@ -1,9 +1,18 @@
 /**
  * Browser-side audio utilities for converting recorded microphone Blobs (WebM/MP4/OGG)
- * into clean 16kHz mono PCM Float32Array and 16-bit WAV Blobs for Speech-to-Text engines.
+ * into clean 16kHz mono PCM Float32Array, trimming silence, detecting dead mics, and
+ * encoding 16-bit WAV Blobs for deterministic Speech-to-Text engines.
  */
 
 const TARGET_SAMPLE_RATE = 16000
+
+export interface PreparedPcmAudio {
+  pcm: Float32Array
+  trimmedPcm: Float32Array
+  peak: number
+  rms: number
+  hasSpeech: boolean
+}
 
 /**
  * Decodes a recorded media Blob and resamples it to 16kHz mono Float32 PCM samples.
@@ -41,7 +50,6 @@ export async function decodeAudioTo16kMono(blob: Blob): Promise<Float32Array | n
       return rendered.getChannelData(0)
     }
 
-    // Manual linear downsampling fallback if OfflineAudioContext is unavailable
     const channelData = decoded.getChannelData(0)
     const ratio = decoded.sampleRate / TARGET_SAMPLE_RATE
     const out = new Float32Array(targetLength)
@@ -54,6 +62,58 @@ export async function decodeAudioTo16kMono(blob: Blob): Promise<Float32Array | n
     return null
   } finally {
     audioCtx.close().catch(() => {})
+  }
+}
+
+/**
+ * Measures signal energy (peak / RMS) and trims leading/trailing silence so ASR engines
+ * do not hallucinate subtitles over blank audio segments.
+ */
+export function analyzeAndTrimPcm16k(
+  samples: Float32Array,
+  sampleRate = TARGET_SAMPLE_RATE
+): PreparedPcmAudio {
+  if (samples.length === 0) {
+    return { pcm: samples, trimmedPcm: samples, peak: 0, rms: 0, hasSpeech: false }
+  }
+
+  let peak = 0
+  let sumSq = 0
+  for (let i = 0; i < samples.length; i++) {
+    const abs = Math.abs(samples[i])
+    if (abs > peak) peak = abs
+    sumSq += samples[i] * samples[i]
+  }
+  const rms = Math.sqrt(sumSq / samples.length)
+  const hasSpeech = peak >= 0.006 || rms >= 0.0012
+
+  if (!hasSpeech) {
+    return { pcm: samples, trimmedPcm: samples, peak, rms, hasSpeech: false }
+  }
+
+  const threshold = Math.max(0.004, peak * 0.03)
+  const padSamples = Math.floor(sampleRate * 0.25)
+
+  let startIdx = 0
+  while (startIdx < samples.length && Math.abs(samples[startIdx]) < threshold) {
+    startIdx += 1
+  }
+
+  let endIdx = samples.length - 1
+  while (endIdx > startIdx && Math.abs(samples[endIdx]) < threshold) {
+    endIdx -= 1
+  }
+
+  const paddedStart = Math.max(0, startIdx - padSamples)
+  const paddedEnd = Math.min(samples.length, endIdx + padSamples + 1)
+  const trimmedPcm = samples.slice(paddedStart, paddedEnd)
+
+  return {
+    pcm: samples,
+    trimmedPcm: trimmedPcm.length > 0 ? trimmedPcm : samples,
+    peak,
+    rms,
+    hasSpeech: true,
   }
 }
 
@@ -74,13 +134,13 @@ export function encodePcm16WavBlob(samples: Float32Array, sampleRate = TARGET_SA
   view.setUint32(4, 36 + samples.length * 2, true)
   writeString(8, 'WAVE')
   writeString(12, 'fmt ')
-  view.setUint32(16, 16, true) // PCM chunk size
-  view.setUint16(20, 1, true) // AudioFormat = 1 (PCM)
-  view.setUint16(22, 1, true) // NumChannels = 1 (mono)
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)
+  view.setUint16(22, 1, true)
   view.setUint32(24, sampleRate, true)
-  view.setUint32(28, sampleRate * 2, true) // ByteRate = sampleRate * 1 * 16/8
-  view.setUint16(32, 2, true) // BlockAlign = 2
-  view.setUint16(34, 16, true) // BitsPerSample = 16
+  view.setUint32(28, sampleRate * 2, true)
+  view.setUint16(32, 2, true)
+  view.setUint16(34, 16, true)
   writeString(36, 'data')
   view.setUint32(40, samples.length * 2, true)
 

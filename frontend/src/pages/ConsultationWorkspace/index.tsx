@@ -470,6 +470,8 @@ export default function ConsultationWorkspace() {
           isTranscribing={voiceScribe.isTranscribing}
           isProcessing={voiceScribe.isProcessing}
           isOffTopic={voiceScribe.isOffTopic}
+          isSpeechApiActive={voiceScribe.isSpeechApiActive}
+          silenceDetected={voiceScribe.silenceDetected}
           hasRecordedAudio={voiceScribe.hasRecordedAudio}
           transcriptionStatus={voiceScribe.transcriptionStatus}
           recordingSeconds={voiceScribe.recordingSeconds}

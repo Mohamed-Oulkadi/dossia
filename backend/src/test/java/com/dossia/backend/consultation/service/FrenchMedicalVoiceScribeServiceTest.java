@@ -218,4 +218,35 @@ class FrenchMedicalVoiceScribeServiceTest {
         assertThat(transcript).isEmpty();
         verify(aiScribeLogRepository, never()).save(any());
     }
+
+    @Test
+    @DisplayName("Should reject conversational non-medical LLM output even if isMedicalDictation flag was omitted")
+    void shouldRejectNonMedicalLlmOutputWhenTranscriptLacksClinicalSignal() {
+        String llmJson = """
+                {
+                  "isMedicalDictation": true,
+                  "motif": "Hello how are you",
+                  "clinicalNotes": "I am doing well, how can I assist you?",
+                  "diagnosis": "",
+                  "bloodPressure": null,
+                  "weightKg": null,
+                  "heartRateBpm": null,
+                  "medications": [],
+                  "suggestedBilans": []
+                }
+                """;
+
+        VoiceConsultationExtractDto result = ReflectionTestUtils.invokeMethod(
+                scribeService,
+                "parseExtractedJson",
+                "Hello how are you",
+                llmJson
+        );
+
+        assertThat(result).isNotNull();
+        assertThat(result.rawTranscript()).isEqualTo("Hello how are you");
+        assertThat(result.motif()).isEmpty();
+        assertThat(result.clinicalNotes()).isEmpty();
+        assertThat(result.medications()).isEmpty();
+    }
 }
